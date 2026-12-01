@@ -27,12 +27,14 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Run bounded paired experiment
         run: |
-          python -m genesis paired --episodes 100 --tasks 100 --seed 42 --budget 300 --output results/scheduled
+          mkdir -p results/scheduled
+          set -o pipefail
+          python -m genesis paired --episodes 100 --tasks 100 --seed 42 --budget 300 --output results/scheduled | tee results/scheduled/paired_stdout.json
       - name: Record experiment summary
         run: |
           python - <<'PY'
           import json, pathlib, os
-          p = pathlib.Path("results/scheduled/summary.json")
+          p = pathlib.Path("results/scheduled/paired_stdout.json")
           result = json.loads(p.read_text())
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
               f.write("## Bounded paired experiment\n\n```json\n")
