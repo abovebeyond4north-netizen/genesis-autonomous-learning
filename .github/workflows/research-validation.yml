@@ -41,3 +41,10 @@ jobs:
               f.write(json.dumps(result, indent=2))
               f.write("\n```\n")
           PY
+      - name: Preserve scheduled receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: genesis-scheduled-${{ github.run_id }}-${{ github.run_attempt }}
+          path: results/scheduled
+          if-no-files-found: error
+          retention-days: 7
