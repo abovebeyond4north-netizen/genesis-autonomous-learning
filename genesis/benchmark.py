@@ -8,9 +8,22 @@ from .synth import synthesize
 from .trainer import run_training
 
 
+def _check_output(output: Path | None, reserved: tuple[str, ...]) -> None:
+    """Reject existing benchmark-owned paths without blocking external log capture."""
+    if output is None:
+        return
+    if output.is_symlink() or (output.exists() and not output.is_dir()):
+        raise ValueError("Benchmark output must be a real directory")
+    for name in reserved:
+        path = output / name
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"Benchmark output already contains {name}; choose a fresh run directory")
+
+
 def paired_transfer(seed: int = 42, train_episodes: int = 100, eval_tasks: int = 100,
                     budget: int = 300, output: Path | None = None) -> dict:
     if eval_tasks < 1: raise ValueError("eval_tasks must be positive")
+    _check_output(output, ("adaptive_train", "paired_trials.jsonl", "paired_summary.json"))
     # Training and evaluation use independent PRNG streams. No test feedback changes macros.
     library_path = output / "adaptive_train" if output is not None else None
     if library_path is None:
@@ -18,6 +31,7 @@ def paired_transfer(seed: int = 42, train_episodes: int = 100, eval_tasks: int =
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as d:
             return paired_transfer(seed, train_episodes, eval_tasks, budget, Path(d))
+    library_path.mkdir(parents=True, exist_ok=False)
     training = run_training(train_episodes, seed, budget, library_path, use_macros=True)
     macros = SkillLibrary(library_path / "skills.json").macros()
     rng = random.Random(seed ^ 0xA5A5F00D)
@@ -70,6 +84,7 @@ def multi_seed_transfer(start_seed: int = 0, runs: int = 5, train_episodes: int 
     """Independent replications with unpooled per-seed outcomes."""
     from statistics import mean, stdev
     if runs < 2 or runs > 50: raise ValueError("runs must be in 2..50")
+    _check_output(output, ("multi_seed_summary.json",) + tuple(f"seed_{start_seed + i}" for i in range(runs)))
     trials = [paired_transfer(start_seed + i, train_episodes, eval_tasks, budget,
                               output / f"seed_{start_seed + i}" if output else None)
               for i in range(runs)]
