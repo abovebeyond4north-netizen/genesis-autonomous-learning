@@ -23,7 +23,14 @@ python -m genesis rl --episodes 500 --seed 1
 # python -m genesis gym --env-id FrozenLake-v1 --episodes 2000
 ```
 
-The CLI prints JSON summaries. When `--output` is specified, the learner saves `skills.json`, `events.jsonl` and `summary.json` under the run folder. Training resuming is **not** implemented: existing saved skills will be loaded, but curriculum and event counts restart. Use a fresh output folder for comparable runs.
+The CLI prints JSON summaries. When `--output` is specified, the learner saves `skills.json`, `events.jsonl` and `summary.json` under the run folder. The ordinary `train` command does not resume curriculum or event counts. Its existing saved skills will be loaded, but curriculum and event counts restart. Use a fresh output folder for comparable runs. For deterministic interrupted training, use the separate checkpoint command below.
+
+```bash
+python -m genesis.checkpoint --checkpoint results/resumable.json --episodes 17 --seed 42 --budget 120
+python -m genesis.checkpoint --checkpoint results/resumable.json --episodes 60 --seed 42 --budget 120 --resume
+```
+
+`--episodes` specifies a total count. Checkpoints are data-only JSON with complete episode history, PRNG state, configuration, source hashes and Python version. Skills, curriculum and archive are reconstructed from saved events without rerunning searches. Episode writes use temporary files and atomic replacement. Resume requires matching configuration and implementation identity. Single local writer only, maximum 1,000 episodes, 2 MB per snapshot; no cross-version migration or power-loss guarantee. The checksum detects accidental corruption, not hostile edits. This is bounded deterministic continuation, not independent evaluation or open-world learning.
 
 ## Core loop
 
