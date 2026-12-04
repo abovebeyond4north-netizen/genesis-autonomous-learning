@@ -1,7 +1,9 @@
 """Frozen paired test of whether preserved macro access has causal effect."""
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
 from pathlib import Path
 from statistics import mean
 from time import perf_counter_ns
@@ -98,7 +100,8 @@ def _paired(trials, panel, eval_tasks):
             "candidate_ratio": full_work / masked_work}
 
 
-def study(start_seed=600, runs=10, train_tasks=20, eval_tasks=30, budget=300):
+def study(start_seed=600, runs=10, train_tasks=20, eval_tasks=30, budget=300,
+          output=None):
     for name, value, lo, hi in (("start_seed", start_seed, 0, 2**31 - 11),
                                 ("runs", runs, 1, 10), ("train_tasks", train_tasks, 1, 20),
                                 ("eval_tasks", eval_tasks, 1, 30), ("budget", budget, 1, 300)):
@@ -120,10 +123,32 @@ def study(start_seed=600, runs=10, train_tasks=20, eval_tasks=30, budget=300):
     else:
         classification = "null_or_mixed"
     source = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    return {"protocol": "memory-effect-cascade-v1", "source_digest": source,
+    result = {"protocol": "memory-effect-cascade-v1", "source_digest": source,
             "config": {"start_seed": start_seed, "runs": runs,
                        "train_tasks": train_tasks, "eval_tasks": eval_tasks, "budget": budget},
             "phase2_full_vs_masked": {"fresh": fresh, "retention": retention},
             "classification": classification, "elapsed_ns": perf_counter_ns() - started,
             "trials": trials,
             "limitations": "Synthetic same-operator DSL; same-operator internal evaluation; descriptive thresholds; candidate cap not matched wall-time cap."}
+    if output is not None:
+        path = Path(output)
+        if path.exists() or path.is_symlink():
+            raise FileExistsError("Use a fresh output file")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as handle:
+            json.dump(result, handle, indent=2, allow_nan=False)
+            handle.write("\n")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    result = study(output=args.output)
+    print(json.dumps({k: v for k, v in result.items() if k != "trials"},
+                     sort_keys=True, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
