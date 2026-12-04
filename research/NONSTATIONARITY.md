@@ -7,8 +7,8 @@ the documented nonstationarity gap, not a production-policy change.
   panel per phase, and a fixed 30-task phase-one retention panel. Candidate
   budget 300 per task. All arms receive identical task identities and arm
   order rotates by seed and phase.
-- Phase one is biased toward motifs `inc,rotl` and `add7,inc`; phase two
-  shifts to disjoint motifs `dec,rotr` and `xor3,dec`.
+- Phase one is biased toward motifs `inc,rotl` and `double,inc`; phase two
+  shifts to disjoint motifs `dec,invert` and `xor1,dec`.
   The primitive set, byte domain, evaluator split and search budget remain
   fixed, isolating a task-distribution shift rather than an API change.
 - Arms: `persistent` retains verified phase-one macros; `reset_at_shift`
