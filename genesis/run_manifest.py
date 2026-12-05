@@ -10,6 +10,7 @@ import re
 ENV_FIELDS = {
     "repository": "GITHUB_REPOSITORY",
     "commit_sha": "GITHUB_SHA",
+    "candidate_sha": "GENESIS_CANDIDATE_SHA",
     "run_id": "GITHUB_RUN_ID",
     "run_attempt": "GITHUB_RUN_ATTEMPT",
     "workflow": "GITHUB_WORKFLOW",
@@ -23,8 +24,11 @@ def _expected(environ):
     if missing:
         raise ValueError("Missing required environment: " + ", ".join(missing))
     result = {field: environ[name] for field, name in ENV_FIELDS.items()}
-    if re.fullmatch(r"[0-9a-f]{40}", result["commit_sha"]) is None:
-        raise ValueError("GITHUB_SHA must be a lowercase 40-character commit SHA")
+    for field in ("commit_sha", "candidate_sha"):
+        if re.fullmatch(r"[0-9a-f]{40}", result[field]) is None:
+            raise ValueError(
+                f"{ENV_FIELDS[field]} must be a lowercase 40-character commit SHA"
+            )
     for field in ("run_id", "run_attempt"):
         if not result[field].isdigit() or int(result[field]) < 1:
             raise ValueError(f"{ENV_FIELDS[field]} must be a positive integer")

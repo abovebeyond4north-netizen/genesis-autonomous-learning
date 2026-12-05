@@ -9,6 +9,7 @@ from genesis.run_manifest import verify_manifest, write_manifest
 ENV = {
     "GITHUB_REPOSITORY": "owner/repo",
     "GITHUB_SHA": "a" * 40,
+    "GENESIS_CANDIDATE_SHA": "b" * 40,
     "GITHUB_RUN_ID": "47359642071",
     "GITHUB_RUN_ATTEMPT": "1",
     "GITHUB_WORKFLOW": "Bounded Genesis research validation",
@@ -35,6 +36,14 @@ class RunManifestTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "commit_sha"):
                 verify_manifest(path, mismatched)
 
+    def test_rejects_mismatched_candidate_sha(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "run_manifest.json"
+            write_manifest(path, ENV)
+            mismatched = dict(ENV, GENESIS_CANDIDATE_SHA="c" * 40)
+            with self.assertRaisesRegex(ValueError, "candidate_sha"):
+                verify_manifest(path, mismatched)
+
     def test_rejects_missing_or_malformed_identity(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "run_manifest.json"
@@ -43,6 +52,8 @@ class RunManifestTests(unittest.TestCase):
                                       if k != "GITHUB_EVENT_NAME"})
             with self.assertRaisesRegex(ValueError, "GITHUB_SHA"):
                 write_manifest(path, dict(ENV, GITHUB_SHA="not-a-sha"))
+            with self.assertRaisesRegex(ValueError, "GENESIS_CANDIDATE_SHA"):
+                write_manifest(path, dict(ENV, GENESIS_CANDIDATE_SHA="not-a-sha"))
 
 
 if __name__ == "__main__":
