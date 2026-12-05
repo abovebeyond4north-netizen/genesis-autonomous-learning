@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -51,6 +53,24 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([row["source"] for row in after["reads"]], ["a-index", "x-guide", "y-check"])
         with sqlite3.connect(self.root / "experience.db") as db:
             self.assertEqual(db.execute("SELECT count(*) FROM discovery_runs").fetchone()[0], 3)
+
+    def test_cli_experience_survives_process_restart(self):
+        ledger = self.root / "cli-experience.db"
+
+        def run(budget):
+            output = subprocess.check_output(
+                [sys.executable, "-m", "genesis.resource_discovery",
+                 str(self.root / "registry.json"), str(ledger), "calibration",
+                 "--budget", str(budget)], text=True)
+            return json.loads(output)
+
+        self.assertEqual(run(3)["status"], "insufficient_evidence")
+        self.assertEqual(run(5)["status"], "corroborated")
+        after = run(3)
+        self.assertEqual((after["status"], after["value"]), ("corroborated", 42))
+        self.assertTrue(after["experience_prioritized"])
+        self.assertEqual([row["source"] for row in after["reads"]],
+                         ["a-index", "x-guide", "y-check"])
 
     def test_conflict_is_not_a_learning_promotion(self):
         self.run_discovery()
