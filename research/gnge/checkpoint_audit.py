@@ -21,7 +21,7 @@ def analyze(paths):
         layers={}
         for k,v in current.items():
             norm=float(np.linalg.norm(v.ravel())); i=initial[k]; ni=float(np.linalg.norm(i.ravel()))
-            layers[k]={'shape':list(v.shape),'mean':float(v.mean()),'std':float(v.std()),'l2':norm,'relative_initial_delta':float(np.linalg.norm((v-i).ravel())/max(ni,1e-12)), 'relative_previous_delta':None if previous is None else float(np.linalg.norm((v-previous[k]).ravel())/max(float(np.linalg.norm(previous[k].ravel())),1e-12)), 'cosine_initial':float(np.vdot(v,i)/(norm*ni)) if norm*ni>0 else None}
+            layers[k]={'shape':list(v.shape),'mean':float(v.mean()),'std':float(v.std()),'l2':norm,'absolute_initial_delta':float(np.linalg.norm((v-i).ravel())), 'relative_initial_delta':None if ni==0 else float(np.linalg.norm((v-i).ravel())/ni), 'absolute_previous_delta':None if previous is None else float(np.linalg.norm((v-previous[k]).ravel())), 'relative_previous_delta':None if previous is None or not np.linalg.norm(previous[k].ravel()) else float(np.linalg.norm((v-previous[k]).ravel())/np.linalg.norm(previous[k].ravel())), 'cosine_initial':float(np.vdot(v,i)/(norm*ni)) if norm*ni>0 else None}
         output.append({'file':str(path),'sha256':digest(path),'parameters':sum(v.size for v in current.values()),'layers':layers}); previous=current
     return output
 
