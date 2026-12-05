@@ -1,0 +1,27 @@
+name: GNGE research replication
+on:
+  push:
+    branches: ['research/gnge-v02']
+    paths: ['research/gnge/**', '.github/workflows/gnge-research.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replicate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy scipy safetensors huggingface-hub
+      - run: python research/gnge/nonlinear.py --seeds 8 --output nonlinear_report.json
+      - run: python research/gnge/checkpoint_audit.py --output checkpoint_report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gnge-research-evidence
+          path: |
+            nonlinear_report.json
+            checkpoint_report.json
