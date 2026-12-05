@@ -1,0 +1,74 @@
+"""Create and verify a self-identifying GitHub Actions result manifest."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+
+ENV_FIELDS = {
+    "repository": "GITHUB_REPOSITORY",
+    "commit_sha": "GITHUB_SHA",
+    "run_id": "GITHUB_RUN_ID",
+    "run_attempt": "GITHUB_RUN_ATTEMPT",
+    "workflow": "GITHUB_WORKFLOW",
+    "event": "GITHUB_EVENT_NAME",
+    "ref": "GITHUB_REF",
+}
+
+
+def _expected(environ):
+    missing = [name for name in ENV_FIELDS.values() if not environ.get(name)]
+    if missing:
+        raise ValueError("Missing required environment: " + ", ".join(missing))
+    result = {field: environ[name] for field, name in ENV_FIELDS.items()}
+    if re.fullmatch(r"[0-9a-f]{40}", result["commit_sha"]) is None:
+        raise ValueError("GITHUB_SHA must be a lowercase 40-character commit SHA")
+    for field in ("run_id", "run_attempt"):
+        if not result[field].isdigit() or int(result[field]) < 1:
+            raise ValueError(f"{ENV_FIELDS[field]} must be a positive integer")
+        result[field] = int(result[field])
+    return {"schema": "genesis-run-manifest-v1", **result}
+
+
+def write_manifest(path, environ):
+    target = Path(path)
+    if target.exists() or target.is_symlink():
+        raise FileExistsError("Use a fresh manifest path")
+    manifest = _expected(environ)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("x", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2, sort_keys=True, allow_nan=False)
+        handle.write("\n")
+    return manifest
+
+
+def verify_manifest(path, environ):
+    expected = _expected(environ)
+    try:
+        actual = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Unreadable manifest") from exc
+    if actual != expected:
+        mismatches = sorted(key for key in set(actual) | set(expected)
+                            if actual.get(key) != expected.get(key))
+        raise ValueError("Manifest identity mismatch: " + ", ".join(mismatches))
+    return actual
+
+
+def main(argv=None, environ=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("write", "verify"))
+    parser.add_argument("--manifest", type=Path, required=True)
+    args = parser.parse_args(argv)
+    if environ is None:
+        import os
+        environ = os.environ
+    result = (write_manifest(args.manifest, environ) if args.action == "write"
+              else verify_manifest(args.manifest, environ))
+    print(json.dumps(result, sort_keys=True, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()
