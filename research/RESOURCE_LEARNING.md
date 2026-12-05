@@ -7,6 +7,11 @@ registry, follows only registered links, and writes its observed source evidence
 and experience to an SQLite ledger. An episode/candidate cap and a global
 source-read cap bound the run; unattempted gaps are reported.
 
+Every registry entry must pin the canonical JSON SHA-256 of its local source.
+A changed source is unreadable until the operator explicitly updates that pin;
+updating it changes the catalog identity, so the source cannot inherit ordering
+experience earned by an older revision.
+
 Source observations are never executed, used to alter the trainer, or promoted
 to skills. Configured origins are not proof of independence. A corroborated
 claim is scoped to sources observed within the budget. A failed validation

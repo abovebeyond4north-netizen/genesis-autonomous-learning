@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from genesis.resource_learning import learn_resources, select_gaps
+from genesis.resource_discovery import digest
 
 
 class ResourceLearningTests(unittest.TestCase):
@@ -24,15 +25,18 @@ class ResourceLearningTests(unittest.TestCase):
     def test_cli_uses_fresh_genesis_failures_and_respects_global_read_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            entries = {"a-index": {"origin": "index", "file": "a-index.json"},
-                       "b-source": {"origin": "b", "file": "b-source.json"},
-                       "c-source": {"origin": "c", "file": "c-source.json"}}
             registry = root / "registry.json"
-            registry.write_text(json.dumps({"seeds": ["a-index"], "sources": entries}))
             (root / "a-index.json").write_text(json.dumps({"links": ["b-source", "c-source", "d-unapproved"]}))
             observations = {f"synthesis-depth-{i}": "look for operator compositions" for i in range(1, 5)}
             for name in ("b-source", "c-source"):
                 (root / f"{name}.json").write_text(json.dumps({"observations": observations}))
+            def source(name, origin):
+                data = json.loads((root / f"{name}.json").read_text())
+                return {"origin": origin, "file": f"{name}.json", "sha256": digest(data)}
+            entries = {"a-index": source("a-index", "index"),
+                       "b-source": source("b-source", "b"),
+                       "c-source": source("c-source", "c")}
+            registry.write_text(json.dumps({"seeds": ["a-index"], "sources": entries}))
             cmd = [sys.executable, "-m", "genesis.resource_learning", "--registry", str(registry),
                    "--ledger", str(root / "ledger.sqlite"), "--candidate-budget", "1",
                    "--episodes", "20", "--seed", "3", "--read-budget", "3"]

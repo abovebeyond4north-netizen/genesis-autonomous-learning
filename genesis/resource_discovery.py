@@ -1,6 +1,7 @@
 """Bounded, data-only resource discovery and experience for Genesis."""
 import argparse
 import hashlib
+import hmac
 import json
 from pathlib import Path
 import sqlite3
@@ -34,8 +35,13 @@ class Discovery:
         if not self.seeds or len(set(self.seeds)) != len(self.seeds) or not set(self.seeds) <= self.entries.keys():
             raise ValueError("invalid seeds")
         for entry in self.entries.values():
-            if not all(isinstance(entry[field], str) and entry[field] for field in ("file", "origin")):
+            if not all(isinstance(entry.get(field), str) and entry[field]
+                       for field in ("file", "origin", "sha256")):
                 raise ValueError("invalid source entry")
+            if (len(entry["sha256"]) != 64 or
+                    any(character not in "0123456789abcdef"
+                        for character in entry["sha256"])):
+                raise ValueError("invalid source digest")
         self.catalog_id = digest(self.config)
         self.db = sqlite3.connect(ledger)
         with self.db:
@@ -76,7 +82,10 @@ class Discovery:
                 not isinstance(observations, dict) or
                 any(type(value) not in (str, int, bool) for value in observations.values())):
             raise ValueError("invalid source record")
-        return links, observations, digest(data)
+        revision = digest(data)
+        if not hmac.compare_digest(revision, self.entries[source]["sha256"]):
+            raise ValueError("source digest mismatch")
+        return links, observations, revision
 
     def run(self, gap, budget=8, follow_links=True):
         if not isinstance(gap, str) or not 1 <= len(gap) <= 256:

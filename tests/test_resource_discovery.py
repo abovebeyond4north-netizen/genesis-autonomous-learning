@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from genesis.resource_discovery import Discovery
+from genesis.resource_discovery import digest
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -12,15 +13,18 @@ class DiscoveryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.register({"a-index": "navigation", "b-noise": "noise", "x-guide": "manual", "y-check": "lab"})
         self.put("a-index", {}, ["b-noise", "x-guide", "y-check", "unapproved", "a-index"])
         self.put("b-noise", {}, [])
         self.put("x-guide", {"calibration": 42}, [])
         self.put("y-check", {"calibration": 42}, [])
+        self.register({"a-index": "navigation", "b-noise": "noise", "x-guide": "manual", "y-check": "lab"})
 
     def register(self, entries):
+        def entry(name, origin):
+            data = json.loads((self.root / (name + ".json")).read_text())
+            return {"origin": origin, "file": name + ".json", "sha256": digest(data)}
         (self.root / "registry.json").write_text(json.dumps(
-            {"seeds": ["a-index"], "sources": {k: {"origin": v, "file": k+".json"} for k,v in entries.items()}}))
+            {"seeds": ["a-index"], "sources": {k: entry(k, v) for k,v in entries.items()}}))
 
     def put(self, name, observations, links):
         (self.root / (name + ".json")).write_text(json.dumps({"observations": observations, "links": links}))
@@ -51,8 +55,18 @@ class DiscoveryTests(unittest.TestCase):
     def test_conflict_is_not_a_learning_promotion(self):
         self.run_discovery()
         self.put("y-check", {"calibration": 43}, [])
+        self.register({"a-index": "navigation", "b-noise": "noise",
+                       "x-guide": "manual", "y-check": "lab"})
         actual = self.run_discovery()
         self.assertEqual((actual["status"], actual["value"]), ("conflicting_evidence", None))
+
+    def test_changed_source_cannot_inherit_experience(self):
+        self.assertEqual(self.run_discovery(4)["status"], "corroborated")
+        self.put("x-guide", {"calibration": 42, "changed": True}, [])
+        actual = self.run_discovery(3)
+        changed = next(row for row in actual["reads"] if row["source"] == "x-guide")
+        self.assertEqual(changed["outcome"], "unreadable")
+        self.assertEqual(actual["status"], "insufficient_evidence")
 
     def test_mirrors_do_not_vote_twice(self):
         self.register({"a-index": "navigation", "b-noise": "noise", "x-guide": "shared", "y-check": "shared"})
