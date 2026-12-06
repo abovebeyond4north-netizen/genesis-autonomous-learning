@@ -13,9 +13,22 @@ updating it changes the catalog identity, so the source cannot inherit ordering
 experience earned by an older revision.
 
 Source observations are never executed, used to alter the trainer, or promoted
-to skills. Configured origins are not proof of independence. A corroborated
-claim is scoped to sources observed within the budget. A failed validation
-identifies a useful search target, not a diagnosis of its root cause.
+to skills. Configured origins and different pinned JSON revisions are *not*
+proof of real-world provenance independence. A `corroborated` status means
+two locally distinct pinned records with different configured origins agree
+**and** every authorized reachable source was read successfully. When two
+visited records agree but the frontier is not exhausted or a source cannot
+be authenticated/read, the result is `provisional_evidence` with `value: null`.
+The `visited_agreement`, `pin_failed_sources`, `unreadable_sources`,
+`duplicate_content_groups`, and `coverage_complete` receipt fields preserve
+the reason; explicit observed disagreement is `conflicting_evidence`.
+Exact-content copies under different origin labels count only once. Older
+policy-version receipts cannot influence new ordering experience, so a migrated
+ledger may require fresh local acquisition. The six-family study's frozen
+historical receipt is not rerun or retroactively reinterpreted as proof of
+complete-source resolution. A failed development validation identifies a
+search target, not its root cause. Public-corpus claims and skill promotion
+remain prohibited without separate evidence and independent review.
 
 From the repository root, using the demo folder distributed beside the patch:
 

@@ -29,7 +29,8 @@ class ResourceLearningTests(unittest.TestCase):
             (root / "a-index.json").write_text(json.dumps({"links": ["b-source", "c-source", "d-unapproved"]}))
             observations = {f"synthesis-depth-{i}": "look for operator compositions" for i in range(1, 5)}
             for name in ("b-source", "c-source"):
-                (root / f"{name}.json").write_text(json.dumps({"observations": observations}))
+                (root / f"{name}.json").write_text(json.dumps(
+                    {"observations": observations, "links": [name]}))
             def source(name, origin):
                 data = json.loads((root / f"{name}.json").read_text())
                 return {"origin": origin, "file": f"{name}.json", "sha256": digest(data)}

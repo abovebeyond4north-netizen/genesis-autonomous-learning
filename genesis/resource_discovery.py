@@ -9,6 +9,12 @@ import sqlite3
 MAX_DOCUMENT = 65536
 MAX_SOURCES = 256
 MAX_LINKS = 32
+EVIDENCE_POLICY_VERSION = 2
+
+
+class SourcePinMismatch(ValueError):
+    """A registered source differs from its pinned content."""
+
 
 
 def digest(value):
@@ -58,7 +64,8 @@ class Discovery:
         counts = {}
         for (raw,) in cursor:
             receipt = json.loads(raw)
-            if receipt["gap"] != gap or receipt["status"] != "corroborated":
+            if (receipt.get("policy_version") != EVIDENCE_POLICY_VERSION or
+                    receipt.get("gap") != gap or receipt.get("status") != "corroborated"):
                 continue
             for item in receipt["reads"]:
                 if item.get("corroborated"):
@@ -84,7 +91,7 @@ class Discovery:
             raise ValueError("invalid source record")
         revision = digest(data)
         if not hmac.compare_digest(revision, self.entries[source]["sha256"]):
-            raise ValueError("source digest mismatch")
+            raise SourcePinMismatch("source digest mismatch")
         return links, observations, revision
 
     def run(self, gap, budget=8, follow_links=True):
@@ -95,7 +102,8 @@ class Discovery:
         historical = self._previous(gap)
         frontier = set(self.seeds)
         seen, reads, blocked, edges = set(), [], set(), set()
-        votes = {}
+        pin_failed, unreadable = set(), set()
+        votes, document_sources = {}, {}
         while frontier and len(seen) < budget:
             source = min(frontier, key=lambda name: (name not in historical, name))
             frontier.remove(source)
@@ -105,15 +113,22 @@ class Discovery:
             reads.append(row)
             try:
                 links, observations, revision = self._read(source)
+            except SourcePinMismatch:
+                row["outcome"] = "pin_mismatch"
+                pin_failed.add(source)
+                continue
             except (OSError, ValueError, TypeError, AttributeError):
                 row["outcome"] = "unreadable"
+                unreadable.add(source)
                 continue
             row["digest"] = revision
             row["outcome"] = "observed" if gap in observations else "no_evidence"
             if gap in observations:
                 value = observations[gap]
                 # Canonical JSON distinguishes true from 1.
-                votes.setdefault(json.dumps(value, sort_keys=True), set()).add(origin)
+                encoded = json.dumps(value, sort_keys=True)
+                votes.setdefault(encoded, {}).setdefault(revision, set()).add(origin)
+                document_sources.setdefault(revision, []).append(source)
                 row["value"] = value
             if follow_links:
                 for link in links:
@@ -123,21 +138,54 @@ class Discovery:
                     edges.add((source, link))
                     if link not in seen:
                         frontier.add(link)
-        status, value = "insufficient_evidence", None
+        # A bounded pass cannot resolve a claim while authorized reachable sources
+        # remain unread, or when any attempted source failed its pin/read contract.
+        coverage_complete = not frontier and not pin_failed and not unreadable
+        status, value, agreement = "insufficient_evidence", None, None
         if len(votes) > 1:
             status = "conflicting_evidence"
         elif votes:
-            encoded, origins = next(iter(votes.items()))
-            if len(origins) >= 2:
-                status, value = "corroborated", json.loads(encoded)
-                for row in reads:
-                    if row["outcome"] == "observed":
-                        row["corroborated"] = True
+            encoded, documents = next(iter(votes.items()))
+            origin_sets = list(documents.values())
+            # Distinct labels on byte-identical documents count as one document.
+            # For two independent *local* pieces of evidence we need different
+            # pinned revisions AND distinct configured origins.
+            independent_pair = any(
+                first_origin != second_origin
+                for index, first in enumerate(origin_sets)
+                for second in origin_sets[index + 1:]
+                for first_origin in first
+                for second_origin in second
+            )
+            agreement = {
+                "value": json.loads(encoded),
+                "distinct_pinned_records": len(documents),
+                "configured_origins": sorted({o for origins in origin_sets for o in origins}),
+                "eligible_pair": independent_pair,
+            }
+            if independent_pair:
+                if coverage_complete:
+                    status, value = "corroborated", json.loads(encoded)
+                    for row in reads:
+                        if row["outcome"] == "observed":
+                            row["corroborated"] = True
+                else:
+                    status = "provisional_evidence"
+
         receipt = {"gap": gap, "status": status, "value": value, "reads": reads,
+                   "policy_version": EVIDENCE_POLICY_VERSION,
+                   "visited_agreement": agreement,
+                   "visited_evidence_values": [json.loads(v) for v in sorted(votes)],
+                   "duplicate_content_groups": sorted(
+                       sorted(names) for names in document_sources.values() if len(names) > 1),
+                   "coverage_complete": coverage_complete,
+                   "pin_failed_sources": sorted(pin_failed),
+                   "unreadable_sources": sorted(unreadable),
                    "authorized_edges": sorted(edges), "blocked_links": sorted(blocked),
                    "read_budget": budget, "frontier_remaining": sorted(frontier),
                    "experience_prioritized": bool(historical & seen),
-                   "scope": "Observed evidence only; registry origins are configured, not independently verified."}
+                   "scope": ("Locally distinct pinned records and configured origins only; "
+                             "this does not authenticate independent external sources.")}
         with self.db:
             self.db.execute("INSERT INTO discovery_runs(catalog,gap,receipt) VALUES(?,?,?)",
                             (self.catalog_id, gap, json.dumps(receipt, sort_keys=True)))
