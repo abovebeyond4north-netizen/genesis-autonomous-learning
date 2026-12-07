@@ -32,28 +32,34 @@ class RunManifestTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "run_manifest.json"
             write_manifest(path, ENV)
-            mismatched = dict(ENV, GITHUB_SHA="b" * 40)
             with self.assertRaisesRegex(ValueError, "commit_sha"):
-                verify_manifest(path, mismatched)
+                verify_manifest(path, dict(ENV, GITHUB_SHA="b" * 40))
 
     def test_rejects_mismatched_candidate_sha(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "run_manifest.json"
             write_manifest(path, ENV)
-            mismatched = dict(ENV, GENESIS_CANDIDATE_SHA="c" * 40)
             with self.assertRaisesRegex(ValueError, "candidate_sha"):
-                verify_manifest(path, mismatched)
+                verify_manifest(path, dict(ENV, GENESIS_CANDIDATE_SHA="c" * 40))
 
     def test_rejects_missing_or_malformed_identity(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "run_manifest.json"
             with self.assertRaisesRegex(ValueError, "GITHUB_EVENT_NAME"):
-                write_manifest(path, {k: v for k, v in ENV.items()
-                                      if k != "GITHUB_EVENT_NAME"})
+                write_manifest(path, {k: v for k, v in ENV.items() if k != "GITHUB_EVENT_NAME"})
             with self.assertRaisesRegex(ValueError, "GITHUB_SHA"):
                 write_manifest(path, dict(ENV, GITHUB_SHA="not-a-sha"))
             with self.assertRaisesRegex(ValueError, "GENESIS_CANDIDATE_SHA"):
                 write_manifest(path, dict(ENV, GENESIS_CANDIDATE_SHA="not-a-sha"))
+
+    def test_rejects_non_object_manifest_roots(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "run_manifest.json"
+            for value in (None, "manifest", 1, []):
+                with self.subTest(value=value):
+                    path.write_text(json.dumps(value), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "JSON object"):
+                        verify_manifest(path, ENV)
 
 
 if __name__ == "__main__":
