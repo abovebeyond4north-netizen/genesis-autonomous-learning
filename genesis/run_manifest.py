@@ -54,25 +54,10 @@ def verify_manifest(path, environ):
         actual = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("Unreadable manifest") from exc
+    if not isinstance(actual, dict):
+        raise ValueError("Manifest must be a JSON object")
     if actual != expected:
         mismatches = sorted(key for key in set(actual) | set(expected)
                             if actual.get(key) != expected.get(key))
         raise ValueError("Manifest identity mismatch: " + ", ".join(mismatches))
     return actual
-
-
-def main(argv=None, environ=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("write", "verify"))
-    parser.add_argument("--manifest", type=Path, required=True)
-    args = parser.parse_args(argv)
-    if environ is None:
-        import os
-        environ = os.environ
-    result = (write_manifest(args.manifest, environ) if args.action == "write"
-              else verify_manifest(args.manifest, environ))
-    print(json.dumps(result, sort_keys=True, allow_nan=False))
-
-
-if __name__ == "__main__":
-    main()
