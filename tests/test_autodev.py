@@ -156,5 +156,41 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
 
 
+    def test_persisted_receipt_integrity_before_dependency_release(self):
+        cases = (
+            ("missing", "result = NULL, result_sha256 = NULL"),
+            ("mismatch", "result = '{}'"),
+            ("malformed", "result = '{'"),
+            ("no-attempt", "attempts = 0"),
+            ("priority", "priority = 999"),
+        )
+        for name, mutation in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+                write_plan(plan, [task("root", 10), task("child", 20, depends=("root",))])
+                first = autodev.run_plan(plan, state, work)
+                self.assertEqual("root", first["completed"][0]["id"])
+                with sqlite3.connect(state) as connection:
+                    original = connection.execute(
+                        "SELECT result, result_sha256, attempts, priority FROM tasks WHERE id='root'"
+                    ).fetchone()
+                    connection.execute(f"UPDATE tasks SET {mutation} WHERE id='root'")
+                with patch.object(autodev, "_execute", side_effect=AssertionError("must not execute")) as execute:
+                    with self.assertRaisesRegex(ValueError, "Invalid (completed receipt|persisted task state)"):
+                        autodev.run_plan(plan, state, work)
+                    execute.assert_not_called()
+                self.assertFalse((work / "child.json").exists())
+                with sqlite3.connect(state) as connection:
+                    self.assertEqual(("queued", 0), connection.execute(
+                        "SELECT status, attempts FROM tasks WHERE id='child'"
+                    ).fetchone())
+                    connection.execute(
+                        "UPDATE tasks SET result=?, result_sha256=?, attempts=?, priority=? WHERE id='root'", original
+                    )
+                self.assertEqual("child", autodev.run_plan(plan, state, work)["completed"][0]["id"])
+                self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
+
 if __name__ == "__main__":
     unittest.main()

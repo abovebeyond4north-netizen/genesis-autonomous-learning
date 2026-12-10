@@ -176,6 +176,7 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str)
                 "INSERT INTO tasks(id, priority, spec, spec_sha256, status) VALUES (?, ?, ?, ?, 'queued')",
                 (task["id"], task["priority"], encoded, sha),
             )
+        _validate_receipts(connection)
         connection.execute(
             "INSERT OR IGNORE INTO plan_revisions(sha256) VALUES (?)", (plan_sha,)
         )
@@ -183,6 +184,30 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str)
     except BaseException:
         connection.rollback()
         raise
+
+
+def _validate_receipts(connection: sqlite3.Connection) -> None:
+    """Reject inconsistent persisted completion evidence before task selection."""
+    for row in connection.execute("SELECT * FROM tasks"):
+        task_id = row["id"]
+        spec = json.loads(row["spec"])
+        attempts, limit, status = row["attempts"], spec["max_attempts"], row["status"]
+        if (type(attempts) is not int or not 0 <= attempts <= limit
+                or row["priority"] != spec["priority"]
+                or (status == "queued" and attempts >= limit)
+                or (status == "failed" and attempts != limit)
+                or (status == "completed" and attempts == 0)):
+            raise ValueError(f"Invalid persisted task state: {task_id}")
+        if status == "completed":
+            try:
+                result = json.loads(row["result"])
+                if (not isinstance(result, dict) or _canonical(result) != row["result"]
+                        or _digest(result) != row["result_sha256"]):
+                    raise ValueError("Result evidence mismatch")
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise ValueError(f"Invalid completed receipt: {task_id}") from exc
+        elif row["result"] is not None or row["result_sha256"] is not None:
+            raise ValueError(f"Unexpected completion evidence: {task_id}")
 
 
 def _select(connection: sqlite3.Connection) -> sqlite3.Row | None:
@@ -250,6 +275,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
                 connection.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
                 raise RuntimeError("Another controller writer is active") from exc
+            _validate_receipts(connection)
             row = _select(connection)
             if row is None:
                 connection.commit()
