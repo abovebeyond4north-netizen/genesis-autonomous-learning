@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import sqlite3
 
+from . import checkpoint as checkpoint_module
 from .checkpoint import MAX_EPISODES, run_checkpointed
 
 
@@ -26,6 +27,7 @@ TASK_FIELDS = {
     "max_attempts", "config",
 }
 CONFIG_FIELDS = {"episodes", "seed", "budget", "use_macros"}
+COMPLETION_SCHEMA = "genesis-autodev-completion-v2"
 
 
 def _canonical(value) -> str:
@@ -173,7 +175,8 @@ def _connect(state: Path) -> sqlite3.Connection:
     return connection
 
 
-def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str) -> None:
+def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str,
+               workdir: Path) -> None:
     _begin_writer(connection)
     try:
         existing = {
@@ -196,7 +199,7 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str)
                 "INSERT INTO tasks(id, priority, spec, spec_sha256, status) VALUES (?, ?, ?, ?, 'queued')",
                 (task["id"], task["priority"], encoded, sha),
             )
-        _validate_receipts(connection)
+        _validate_receipts(connection, workdir)
         connection.execute(
             "INSERT OR IGNORE INTO plan_revisions(sha256) VALUES (?)", (plan_sha,)
         )
@@ -206,7 +209,44 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str)
         raise
 
 
-def _validate_receipts(connection: sqlite3.Connection) -> None:
+def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
+    """Bind a completed result to its real checkpoint and current executor."""
+    task_id = task["id"]
+    path = workdir / f"{task_id}.json"
+    try:
+        payload = checkpoint_module._read(path)
+        identity = checkpoint_module._identity()
+        config = task["config"]
+        if (not isinstance(payload, dict)
+                or set(payload) != {"version", "identity", "config", "rng", "events"}
+                or type(payload["version"]) is not int or payload["version"] != 1
+                or payload["identity"] != identity
+                or payload["config"] != {
+                    "seed": config["seed"],
+                    "budget": config["budget"],
+                    "use_macros": config["use_macros"],
+                }
+                or not isinstance(payload["events"], list)
+                or len(payload["events"]) != config["episodes"]):
+            raise ValueError("Checkpoint evidence mismatch")
+        checkpoint_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, TypeError, KeyError, ValueError, RecursionError) as exc:
+        raise ValueError(f"Invalid completed checkpoint: {task_id}") from exc
+    return {
+        "checkpoint_sha256": checkpoint_sha256,
+        "executor_sha256": _digest(identity),
+    }
+
+
+def _completion_receipt(task: dict, result: dict, workdir: Path) -> dict:
+    return {
+        "schema": COMPLETION_SCHEMA,
+        "result": result,
+        **_checkpoint_evidence(task, workdir),
+    }
+
+
+def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
     """Reject inconsistent persisted completion evidence before task selection."""
     for row in connection.execute("SELECT * FROM tasks"):
         task_id = row["id"]
@@ -220,10 +260,27 @@ def _validate_receipts(connection: sqlite3.Connection) -> None:
             raise ValueError(f"Invalid persisted task state: {task_id}")
         if status == "completed":
             try:
-                result = json.loads(row["result"])
-                if (not isinstance(result, dict) or _canonical(result) != row["result"]
-                        or _digest(result) != row["result_sha256"]):
+                stored = json.loads(row["result"])
+                if (not isinstance(stored, dict) or _canonical(stored) != row["result"]
+                        or _digest(stored) != row["result_sha256"]):
                     raise ValueError("Result evidence mismatch")
+                evidence = _checkpoint_evidence(spec, workdir)
+                if stored.get("schema") == COMPLETION_SCHEMA:
+                    if (set(stored) != {
+                            "schema", "result", "checkpoint_sha256", "executor_sha256"
+                        } or not isinstance(stored["result"], dict)
+                            or stored["checkpoint_sha256"] != evidence["checkpoint_sha256"]
+                            or stored["executor_sha256"] != evidence["executor_sha256"]):
+                        raise ValueError("Completion binding mismatch")
+                else:
+                    # Version-1 stored the raw result. Upgrade it only after the
+                    # associated checkpoint validates against the current task
+                    # and executor identity.
+                    receipt = {"schema": COMPLETION_SCHEMA, "result": stored, **evidence}
+                    connection.execute(
+                        "UPDATE tasks SET result = ?, result_sha256 = ? WHERE id = ?",
+                        (_canonical(receipt), _digest(receipt), task_id),
+                    )
             except (ValueError, TypeError, RecursionError) as exc:
                 raise ValueError(f"Invalid completed receipt: {task_id}") from exc
         elif row["result"] is not None or row["result_sha256"] is not None:
@@ -361,10 +418,10 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
     connection = _connect(Path(state))
     completed: list[dict] = []
     try:
-        _sync_plan(connection, tasks, plan_sha)
+        _sync_plan(connection, tasks, plan_sha, workdir)
         for _ in range(max_tasks):
             _begin_writer(connection)
-            _validate_receipts(connection)
+            _validate_receipts(connection, workdir)
             row = _select(connection)
             if row is None:
                 connection.commit()
@@ -377,6 +434,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
             )
             try:
                 result = _execute(task, workdir)
+                receipt = _completion_receipt(task, result, workdir)
             except Exception as exc:
                 terminal = attempt >= task["max_attempts"]
                 connection.execute(
@@ -393,10 +451,10 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
                     "counts": _counts(connection),
                     "dispositions": _dispositions(connection),
                 }
-            encoded = _canonical(result)
+            encoded = _canonical(receipt)
             connection.execute(
                 "UPDATE tasks SET status = 'completed', result = ?, result_sha256 = ?, last_error = NULL WHERE id = ?",
-                (encoded, _digest(result), task["id"]),
+                (encoded, _digest(receipt), task["id"]),
             )
             connection.commit()
             completed.append({"id": task["id"], "result": result, "result_sha256": _digest(result)})
