@@ -1,0 +1,160 @@
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from genesis import autodev
+from genesis.checkpoint import run_checkpointed
+
+
+def task(task_id, priority, *, depends=(), blocked=None, attempts=2,
+         episodes=8, seed=42, budget=40, macros=True):
+    return {
+        "id": task_id,
+        "priority": priority,
+        "operation": "checkpoint_training",
+        "depends_on": list(depends),
+        "blocked_reason": blocked,
+        "max_attempts": attempts,
+        "config": {
+            "episodes": episodes,
+            "seed": seed,
+            "budget": budget,
+            "use_macros": macros,
+        },
+    }
+
+
+def write_plan(path, tasks):
+    path.write_text(json.dumps({"schema": autodev.PLAN_SCHEMA, "tasks": tasks}))
+
+
+class AutoDevelopmentControllerTests(unittest.TestCase):
+    def test_selects_highest_ready_and_skips_blocked_or_unmet_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            tasks = [
+                task("blocked", 100, blocked="independent packet required"),
+                task("child", 90, depends=("root",), seed=2),
+                task("root", 50, seed=1),
+                task("fallback", 10, seed=3),
+            ]
+            write_plan(plan, tasks)
+
+            first = autodev.run_plan(plan, state, work)
+            second = autodev.run_plan(plan, state, work)
+            third = autodev.run_plan(plan, state, work)
+            fourth = autodev.run_plan(plan, state, work)
+
+            self.assertEqual(["root"], [item["id"] for item in first["completed"]])
+            self.assertEqual(["child"], [item["id"] for item in second["completed"]])
+            self.assertEqual(["fallback"], [item["id"] for item in third["completed"]])
+            self.assertEqual([], fourth["completed"])
+            self.assertEqual({"queued": 1, "completed": 3, "failed": 0}, fourth["counts"])
+
+    def test_controller_result_and_checkpoint_match_direct_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("parity", 1, episodes=12, seed=9, budget=45, macros=False)])
+            controlled = autodev.run_plan(plan, state, work)["completed"][0]["result"]
+            direct_path = root / "direct.json"
+            direct = run_checkpointed(direct_path, 12, 9, 45, use_macros=False)
+            self.assertEqual(direct, controlled)
+            self.assertEqual(direct_path.read_bytes(), (work / "parity.json").read_bytes())
+
+    def test_interruption_rolls_back_ledger_and_resumes_existing_checkpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("resume", 1)])
+            calls = []
+
+            def interrupted(checkpoint, episodes, seed, budget, *, resume, use_macros):
+                Path(checkpoint).parent.mkdir(parents=True, exist_ok=True)
+                Path(checkpoint).write_text("partial")
+                calls.append(resume)
+                raise KeyboardInterrupt("injected crash")
+
+            with patch.object(autodev, "run_checkpointed", side_effect=interrupted):
+                with self.assertRaises(KeyboardInterrupt):
+                    autodev.run_plan(plan, state, work)
+
+            def resumed(checkpoint, episodes, seed, budget, *, resume, use_macros):
+                calls.append(resume)
+                self.assertTrue(Path(checkpoint).exists())
+                return {"resumed": resume, "episodes": episodes}
+
+            with patch.object(autodev, "run_checkpointed", side_effect=resumed):
+                receipt = autodev.run_plan(plan, state, work)
+            self.assertEqual([False, True], calls)
+            self.assertTrue(receipt["completed"][0]["result"]["resumed"])
+            with sqlite3.connect(state) as connection:
+                attempts, status = connection.execute(
+                    "SELECT attempts, status FROM tasks WHERE id = 'resume'"
+                ).fetchone()
+            self.assertEqual((1, "completed"), (attempts, status))
+
+    def test_append_only_plan_accepts_new_task_and_rejects_mutation_or_removal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            original = task("original", 1)
+            write_plan(plan, [original])
+            autodev.run_plan(plan, state, work)
+
+            added = task("added", 2, seed=7)
+            write_plan(plan, [original, added])
+            self.assertEqual("added", autodev.run_plan(plan, state, work)["completed"][0]["id"])
+
+            changed = dict(original)
+            changed["priority"] = 999
+            write_plan(plan, [changed, added])
+            with self.assertRaisesRegex(ValueError, "mutation"):
+                autodev.run_plan(plan, state, work)
+
+            write_plan(plan, [added])
+            with self.assertRaisesRegex(ValueError, "append-only"):
+                autodev.run_plan(plan, state, work)
+
+    def test_invalid_operation_cycle_and_path_are_rejected_before_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            invalid = task("bad", 1)
+            invalid["operation"] = "shell"
+            write_plan(plan, [invalid])
+            with self.assertRaisesRegex(ValueError, "allowlisted"):
+                autodev.run_plan(plan, state, work)
+
+            left = task("left", 1, depends=("right",))
+            right = task("right", 1, depends=("left",))
+            write_plan(plan, [left, right])
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                autodev.run_plan(plan, state, work)
+
+            target = root / "target"
+            target.mkdir()
+            work.symlink_to(target, target_is_directory=True)
+            write_plan(plan, [task("valid", 1)])
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                autodev.run_plan(plan, state, work)
+
+    def test_failures_are_bounded_and_terminal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("fail", 1, attempts=1)])
+            with patch.object(autodev, "_execute", side_effect=ValueError("negative control")):
+                receipt = autodev.run_plan(plan, state, work)
+            self.assertEqual("fail", receipt["failed_task"])
+            self.assertTrue(receipt["terminal"])
+            self.assertEqual({"queued": 0, "completed": 0, "failed": 1}, receipt["counts"])
+            self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
