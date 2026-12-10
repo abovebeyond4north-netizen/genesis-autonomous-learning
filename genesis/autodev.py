@@ -214,7 +214,18 @@ def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
     task_id = task["id"]
     path = workdir / f"{task_id}.json"
     try:
-        payload = checkpoint_module._read(path)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Expected a real checkpoint file")
+        with path.open("rb") as checkpoint_file:
+            data = checkpoint_file.read(checkpoint_module.MAX_BYTES + 1)
+        if len(data) > checkpoint_module.MAX_BYTES:
+            raise ValueError("Checkpoint exceeds size limit")
+        envelope = json.loads(data)
+        if (not isinstance(envelope, dict)
+                or set(envelope) != {"payload", "sha256"}
+                or _digest(envelope["payload"]) != envelope["sha256"]):
+            raise ValueError("Checkpoint checksum mismatch")
+        payload = envelope["payload"]
         identity = checkpoint_module._identity()
         config = task["config"]
         if (not isinstance(payload, dict)
@@ -229,8 +240,8 @@ def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
                 or not isinstance(payload["events"], list)
                 or len(payload["events"]) != config["episodes"]):
             raise ValueError("Checkpoint evidence mismatch")
-        checkpoint_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
-    except (OSError, TypeError, KeyError, ValueError, RecursionError) as exc:
+        checkpoint_sha256 = hashlib.sha256(data).hexdigest()
+    except (OSError, TypeError, KeyError, ValueError, UnicodeError, RecursionError) as exc:
         raise ValueError(f"Invalid completed checkpoint: {task_id}") from exc
     return {
         "checkpoint_sha256": checkpoint_sha256,
