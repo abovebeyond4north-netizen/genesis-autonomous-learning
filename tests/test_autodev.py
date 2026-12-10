@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -186,6 +188,29 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             final = autodev.run_plan(plan, state, work)
             self.assertEqual([], final["completed"])
             self.assertEqual(completed["dispositions"], final["dispositions"])
+
+    def test_cli_emits_machine_readable_dispositions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [
+                task("blocked", 20, blocked="external approval required"),
+                task("ready", 10),
+            ])
+            output = subprocess.check_output([
+                sys.executable, "-m", "genesis.autodev",
+                "--plan", str(plan),
+                "--state", str(state),
+                "--workdir", str(work),
+                "--max-tasks", "1",
+            ], text=True, timeout=30)
+            receipt = json.loads(output)
+            self.assertEqual("genesis-autodev-result-v1", receipt["schema"])
+            self.assertEqual(["ready"], [item["id"] for item in receipt["completed"]])
+            self.assertEqual([], receipt["dispositions"]["ready"])
+            self.assertEqual([{
+                "id": "blocked", "reason": "external approval required",
+            }], receipt["dispositions"]["blocked"])
 
 
     def test_persisted_receipt_integrity_before_dependency_release(self):
