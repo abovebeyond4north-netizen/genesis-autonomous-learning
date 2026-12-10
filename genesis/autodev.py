@@ -260,6 +260,48 @@ def _counts(connection: sqlite3.Connection) -> dict[str, int]:
     return counts
 
 
+def _dispositions(connection: sqlite3.Connection) -> dict[str, list]:
+    """Explain why each queued task is or is not currently selectable."""
+    rows = list(connection.execute(
+        "SELECT id, priority, spec, status FROM tasks ORDER BY priority DESC, id ASC"
+    ))
+    status = {row["id"]: row["status"] for row in rows}
+    result: dict[str, list] = {
+        "ready": [],
+        "blocked": [],
+        "waiting": [],
+        "failed_dependencies": [],
+    }
+    for row in rows:
+        if row["status"] != "queued":
+            continue
+        spec = json.loads(row["spec"])
+        blocked_reason = spec["blocked_reason"]
+        if blocked_reason is not None:
+            result["blocked"].append({"id": row["id"], "reason": blocked_reason})
+            continue
+        failed = sorted(
+            dependency for dependency in spec["depends_on"]
+            if status[dependency] == "failed"
+        )
+        if failed:
+            result["failed_dependencies"].append({
+                "id": row["id"], "dependencies": failed,
+            })
+            continue
+        waiting = sorted(
+            dependency for dependency in spec["depends_on"]
+            if status[dependency] != "completed"
+        )
+        if waiting:
+            result["waiting"].append({
+                "id": row["id"], "dependencies": waiting,
+            })
+            continue
+        result["ready"].append(row["id"])
+    return result
+
+
 def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> dict:
     """Execute up to ``max_tasks`` ready items from an immutable, append-only plan."""
     if type(max_tasks) is not int or not 1 <= max_tasks <= MAX_BATCH:
@@ -302,6 +344,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
                     "failed_task": task["id"],
                     "terminal": terminal,
                     "counts": _counts(connection),
+                    "dispositions": _dispositions(connection),
                 }
             encoded = _canonical(result)
             connection.execute(
@@ -317,6 +360,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
             "failed_task": None,
             "terminal": False,
             "counts": _counts(connection),
+            "dispositions": _dispositions(connection),
         }
     finally:
         if connection.in_transaction:
@@ -336,3 +380,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

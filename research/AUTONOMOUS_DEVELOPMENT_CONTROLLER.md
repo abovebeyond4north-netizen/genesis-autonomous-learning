@@ -31,6 +31,13 @@ If a process ends between checkpoint writes and ledger commit, the next run
 re-enters the same task with explicit checkpoint resume. Existing task mutation
 or removal fails closed.
 
+Every result also reports deterministic queued-task dispositions. `ready`
+contains selectable task IDs; `blocked` carries explicit plan reasons;
+`waiting` names incomplete prerequisites; and `failed_dependencies` names
+terminally failed prerequisites. This prevents a periodic caller from treating
+all queued work as retryable and repeatedly invoking a plan whose remaining
+tasks cannot currently run.
+
 ## Acceptance and negative controls
 
 - highest-priority ready selection; blocked and unmet-dependency items skipped;
@@ -40,6 +47,8 @@ or removal fails closed.
 - rejection of task mutation, removal, dependency cycles, non-allowlisted
   operations, symlink work paths, and out-of-range budgets;
 - terminal stop at the task's bounded attempt ceiling.
+- machine-readable separation of ready, explicitly blocked, temporarily waiting,
+  and terminally failed-dependency tasks.
 
 Run a single bounded item:
 
@@ -54,3 +63,4 @@ python -m genesis.autodev \
 Rollback is deletion of the controller branch or, after integration, reverting
 its merge commit. Learner defaults and the existing checkpoint implementation
 are unchanged.
+
