@@ -178,7 +178,10 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                     "id": "blocked",
                     "reason": "separately administered packet required",
                 }],
-                "waiting": [{"id": "waiting", "dependencies": ["blocked"]}],
+                "blocked_dependencies": [{
+                    "id": "waiting", "dependencies": ["blocked"],
+                }],
+                "waiting": [],
                 "failed_dependencies": [{"id": "child", "dependencies": ["root"]}],
             }, failed["dispositions"])
 
@@ -188,6 +191,36 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             final = autodev.run_plan(plan, state, work)
             self.assertEqual([], final["completed"])
             self.assertEqual(completed["dispositions"], final["dispositions"])
+
+    def test_dispositions_propagate_terminal_dependency_causes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [
+                task("failed-grandchild", 70, depends=("failed-child",), seed=7),
+                task("failed-child", 60, depends=("failed-root",), seed=6),
+                task("failed-root", 50, attempts=1, seed=5),
+                task("blocked-child", 40, depends=("blocked-root",), seed=4),
+                task("blocked-root", 30, blocked="separate packet required", seed=3),
+                task("waiting-child", 20, depends=("ready-root",), seed=2),
+                task("ready-root", 10, seed=1),
+            ])
+
+            with patch.object(autodev, "_execute", side_effect=ValueError("negative control")):
+                receipt = autodev.run_plan(plan, state, work)
+            self.assertEqual("failed-root", receipt["failed_task"])
+            self.assertEqual({
+                "ready": ["ready-root"],
+                "blocked": [{"id": "blocked-root", "reason": "separate packet required"}],
+                "blocked_dependencies": [{
+                    "id": "blocked-child", "dependencies": ["blocked-root"],
+                }],
+                "waiting": [{"id": "waiting-child", "dependencies": ["ready-root"]}],
+                "failed_dependencies": [
+                    {"id": "failed-grandchild", "dependencies": ["failed-root"]},
+                    {"id": "failed-child", "dependencies": ["failed-root"]},
+                ],
+            }, receipt["dispositions"])
 
     def test_cli_emits_machine_readable_dispositions(self):
         with tempfile.TemporaryDirectory() as directory:
