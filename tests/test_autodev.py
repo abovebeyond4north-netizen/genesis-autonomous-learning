@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -155,6 +157,61 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             self.assertEqual({"queued": 0, "completed": 0, "failed": 1}, receipt["counts"])
             self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
 
+    def test_result_explains_ready_blocked_waiting_and_failed_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [
+                task("blocked", 50, blocked="separately administered packet required"),
+                task("waiting", 40, depends=("blocked",), seed=4),
+                task("child", 30, depends=("root",), seed=3),
+                task("root", 20, attempts=1, seed=1),
+                task("fallback", 10, seed=2),
+            ])
+
+            with patch.object(autodev, "_execute", side_effect=ValueError("negative control")):
+                failed = autodev.run_plan(plan, state, work)
+            self.assertEqual("root", failed["failed_task"])
+            self.assertEqual({
+                "ready": ["fallback"],
+                "blocked": [{
+                    "id": "blocked",
+                    "reason": "separately administered packet required",
+                }],
+                "waiting": [{"id": "waiting", "dependencies": ["blocked"]}],
+                "failed_dependencies": [{"id": "child", "dependencies": ["root"]}],
+            }, failed["dispositions"])
+
+            completed = autodev.run_plan(plan, state, work)
+            self.assertEqual(["fallback"], [item["id"] for item in completed["completed"]])
+            self.assertEqual([], completed["dispositions"]["ready"])
+            final = autodev.run_plan(plan, state, work)
+            self.assertEqual([], final["completed"])
+            self.assertEqual(completed["dispositions"], final["dispositions"])
+
+    def test_cli_emits_machine_readable_dispositions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [
+                task("blocked", 20, blocked="external approval required"),
+                task("ready", 10),
+            ])
+            output = subprocess.check_output([
+                sys.executable, "-m", "genesis.autodev",
+                "--plan", str(plan),
+                "--state", str(state),
+                "--workdir", str(work),
+                "--max-tasks", "1",
+            ], text=True, timeout=30)
+            receipt = json.loads(output)
+            self.assertEqual("genesis-autodev-result-v1", receipt["schema"])
+            self.assertEqual(["ready"], [item["id"] for item in receipt["completed"]])
+            self.assertEqual([], receipt["dispositions"]["ready"])
+            self.assertEqual([{
+                "id": "blocked", "reason": "external approval required",
+            }], receipt["dispositions"]["blocked"])
+
 
     def test_persisted_receipt_integrity_before_dependency_release(self):
         cases = (
@@ -194,3 +251,4 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
