@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -27,6 +30,34 @@ class RunManifestTests(unittest.TestCase):
             self.assertEqual(written, json.loads(path.read_text(encoding="utf-8")))
             with self.assertRaises(FileExistsError):
                 write_manifest(path, ENV)
+
+    def test_module_cli_writes_and_verifies_manifest(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "run_manifest.json"
+            environment = {**os.environ, **ENV}
+            command = [
+                sys.executable,
+                "-m",
+                "genesis.run_manifest",
+            ]
+            subprocess.run(
+                [*command, "write", "--manifest", str(path)],
+                check=True,
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8")),
+                verify_manifest(path, ENV),
+            )
+            subprocess.run(
+                [*command, "verify", "--manifest", str(path)],
+                check=True,
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
 
     def test_rejects_mismatched_sha(self):
         with TemporaryDirectory() as directory:
