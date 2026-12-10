@@ -27,6 +27,10 @@ The SQLite ledger provides a single-writer transaction, immutable task specs,
 append-only plan evolution, dependency and blocked-state tracking, bounded retry
 counts, result digests, and exactly-once completed records. The training
 checkpoint remains the source of truth for episode-level interruption recovery.
+Completed ledger receipts bind the public result to the checkpoint bytes and the
+current checkpoint executor identity. A valid legacy result is upgraded only
+after its checkpoint schema, checksum, configuration, completed episode count,
+and identity validate; missing, changed, or incompatible evidence fails closed.
 Contention during ledger setup, plan synchronization, or task selection fails
 with the same stable controller error; releasing the writer permits an ordinary
 retry without duplicated task execution.
@@ -49,6 +53,8 @@ invoking a plan whose remaining tasks cannot run.
 - direct-run result and checkpoint byte parity;
 - interruption recovery without an extra ledger attempt;
 - completed-task deduplication and append-only new-task intake;
+- completed checkpoint and executor-identity binding, including validated
+  one-time legacy receipt migration;
 - rejection of task mutation, removal, dependency cycles, non-allowlisted
   operations, symlink work paths, and out-of-range budgets;
 - terminal stop at the task's bounded attempt ceiling.
