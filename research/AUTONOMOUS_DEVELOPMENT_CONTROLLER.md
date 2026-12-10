@@ -1,0 +1,56 @@
+# Bounded autonomous development controller
+
+Status: draft-only research infrastructure. This is not a daemon, deployment,
+promotion gate, independent evaluation, or evidence that Genesis can modify its
+own code.
+
+## Concrete failure addressed
+
+Genesis can resume one deterministic training run, but it cannot durably choose
+the next ready item when another candidate is blocked. A periodic coordinator
+therefore has to repeat selection and deduplication work outside the project.
+
+Prediction: given the same pre-authorized data plan, the controller selects the
+highest-priority ready item, never selects a blocked item or an item with unmet
+dependencies, completes each item once, and resumes an interrupted checkpoint
+without changing the direct training result.
+
+## Frozen version-1 boundary
+
+The plan is JSON data. The only allowlisted operation is
+`checkpoint_training`, which calls the existing bounded `run_checkpointed`
+function. The controller does not execute plan-supplied code or shell commands,
+use the network, access a protected evaluator, alter costs or permissions,
+change promotion rules, merge code, or create more schedules.
+
+The SQLite ledger provides a single-writer transaction, immutable task specs,
+append-only plan evolution, dependency and blocked-state tracking, bounded retry
+counts, result digests, and exactly-once completed records. The training
+checkpoint remains the source of truth for episode-level interruption recovery.
+If a process ends between checkpoint writes and ledger commit, the next run
+re-enters the same task with explicit checkpoint resume. Existing task mutation
+or removal fails closed.
+
+## Acceptance and negative controls
+
+- highest-priority ready selection; blocked and unmet-dependency items skipped;
+- direct-run result and checkpoint byte parity;
+- interruption recovery without an extra ledger attempt;
+- completed-task deduplication and append-only new-task intake;
+- rejection of task mutation, removal, dependency cycles, non-allowlisted
+  operations, symlink work paths, and out-of-range budgets;
+- terminal stop at the task's bounded attempt ceiling.
+
+Run a single bounded item:
+
+```bash
+python -m genesis.autodev \
+  --plan research/autodev_plan_example.json \
+  --state .genesis/autodev.sqlite \
+  --workdir .genesis/checkpoints \
+  --max-tasks 1
+```
+
+Rollback is deletion of the controller branch or, after integration, reverting
+its merge commit. Learner defaults and the existing checkpoint implementation
+are unchanged.
