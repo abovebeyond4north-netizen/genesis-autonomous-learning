@@ -33,10 +33,12 @@ or removal fails closed.
 
 Every result also reports deterministic queued-task dispositions. `ready`
 contains selectable task IDs; `blocked` carries explicit plan reasons;
-`waiting` names incomplete prerequisites; and `failed_dependencies` names
-terminally failed prerequisites. This prevents a periodic caller from treating
-all queued work as retryable and repeatedly invoking a plan whose remaining
-tasks cannot currently run.
+`blocked_dependencies` names immutable blocked roots; `waiting` names genuinely
+incomplete prerequisites; and `failed_dependencies` names terminal failure
+roots, including roots reached through queued descendants. Failure takes
+precedence if both terminal cause types are reachable. This prevents a periodic
+caller from treating transitively unavailable work as retryable and repeatedly
+invoking a plan whose remaining tasks cannot run.
 
 ## Acceptance and negative controls
 
@@ -48,7 +50,8 @@ tasks cannot currently run.
   operations, symlink work paths, and out-of-range budgets;
 - terminal stop at the task's bounded attempt ceiling.
 - machine-readable separation of ready, explicitly blocked, temporarily waiting,
-  and terminally failed-dependency tasks.
+  blocked-dependency, and terminally failed-dependency tasks, including
+  transitive terminal causes.
 
 Run a single bounded item:
 

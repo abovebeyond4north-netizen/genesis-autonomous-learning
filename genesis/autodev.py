@@ -266,27 +266,57 @@ def _dispositions(connection: sqlite3.Connection) -> dict[str, list]:
         "SELECT id, priority, spec, status FROM tasks ORDER BY priority DESC, id ASC"
     ))
     status = {row["id"]: row["status"] for row in rows}
+    specs = {row["id"]: json.loads(row["spec"]) for row in rows}
+    cause_cache: dict[str, tuple[set[str], set[str]]] = {}
+
+    def terminal_causes(task_id: str) -> tuple[set[str], set[str]]:
+        """Return failed and explicitly blocked roots reachable from a task."""
+        cached = cause_cache.get(task_id)
+        if cached is not None:
+            return cached
+        if status[task_id] == "failed":
+            causes = ({task_id}, set())
+        elif status[task_id] == "completed":
+            causes = (set(), set())
+        elif specs[task_id]["blocked_reason"] is not None:
+            causes = (set(), {task_id})
+        else:
+            failed: set[str] = set()
+            blocked: set[str] = set()
+            for dependency in specs[task_id]["depends_on"]:
+                dependency_failed, dependency_blocked = terminal_causes(dependency)
+                failed.update(dependency_failed)
+                blocked.update(dependency_blocked)
+            causes = (failed, blocked)
+        cause_cache[task_id] = causes
+        return causes
+
     result: dict[str, list] = {
         "ready": [],
         "blocked": [],
+        "blocked_dependencies": [],
         "waiting": [],
         "failed_dependencies": [],
     }
     for row in rows:
         if row["status"] != "queued":
             continue
-        spec = json.loads(row["spec"])
+        spec = specs[row["id"]]
         blocked_reason = spec["blocked_reason"]
         if blocked_reason is not None:
             result["blocked"].append({"id": row["id"], "reason": blocked_reason})
             continue
-        failed = sorted(
-            dependency for dependency in spec["depends_on"]
-            if status[dependency] == "failed"
-        )
+        failed_roots, blocked_roots = terminal_causes(row["id"])
+        failed = sorted(failed_roots)
         if failed:
             result["failed_dependencies"].append({
                 "id": row["id"], "dependencies": failed,
+            })
+            continue
+        blocked = sorted(blocked_roots)
+        if blocked:
+            result["blocked_dependencies"].append({
+                "id": row["id"], "dependencies": blocked,
             })
             continue
         waiting = sorted(
