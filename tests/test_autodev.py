@@ -145,6 +145,24 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlink"):
                 autodev.run_plan(plan, state, work)
 
+    def test_writer_contention_fails_with_stable_error_and_recovers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("once", 1)])
+            holder = autodev._connect(state)
+            holder.execute("BEGIN IMMEDIATE")
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Another controller writer is active"):
+                    autodev.run_plan(plan, state, work)
+            finally:
+                holder.rollback()
+                holder.close()
+
+            receipt = autodev.run_plan(plan, state, work)
+            self.assertEqual(["once"], [item["id"] for item in receipt["completed"]])
+            self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
     def test_failures_are_bounded_and_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

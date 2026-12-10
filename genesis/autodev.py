@@ -122,6 +122,20 @@ def _reject_cycles(tasks: list[dict]) -> None:
         visit(task_id)
 
 
+def _is_writer_contention(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _begin_writer(connection: sqlite3.Connection) -> None:
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        if _is_writer_contention(exc):
+            raise RuntimeError("Another controller writer is active") from exc
+        raise
+
+
 def _connect(state: Path) -> sqlite3.Connection:
     state = Path(state)
     if state.is_symlink():
@@ -129,32 +143,38 @@ def _connect(state: Path) -> sqlite3.Connection:
     state.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(state, timeout=0, isolation_level=None)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS tasks (
-            id TEXT PRIMARY KEY,
-            priority INTEGER NOT NULL,
-            spec TEXT NOT NULL,
-            spec_sha256 TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('queued', 'completed', 'failed')),
-            attempts INTEGER NOT NULL DEFAULT 0,
-            result TEXT,
-            result_sha256 TEXT,
-            last_error TEXT
-        );
-        CREATE TABLE IF NOT EXISTS plan_revisions (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-            sha256 TEXT NOT NULL UNIQUE
-        );
-        """
-    )
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                priority INTEGER NOT NULL,
+                spec TEXT NOT NULL,
+                spec_sha256 TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('queued', 'completed', 'failed')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                result TEXT,
+                result_sha256 TEXT,
+                last_error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS plan_revisions (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                sha256 TEXT NOT NULL UNIQUE
+            );
+            """
+        )
+    except sqlite3.OperationalError as exc:
+        connection.close()
+        if _is_writer_contention(exc):
+            raise RuntimeError("Another controller writer is active") from exc
+        raise
     return connection
 
 
 def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str) -> None:
-    connection.execute("BEGIN IMMEDIATE")
+    _begin_writer(connection)
     try:
         existing = {
             row["id"]: row for row in connection.execute(
@@ -343,10 +363,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
     try:
         _sync_plan(connection, tasks, plan_sha)
         for _ in range(max_tasks):
-            try:
-                connection.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as exc:
-                raise RuntimeError("Another controller writer is active") from exc
+            _begin_writer(connection)
             _validate_receipts(connection)
             row = _select(connection)
             if row is None:
