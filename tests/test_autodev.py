@@ -223,6 +223,30 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             self.assertEqual("cycle-2", advanced["completed"][0]["id"])
             self.assertEqual(2, autonomous.run(inner, 0)["state"]["cycle"])
 
+    def test_campaign_adapter_rejects_behind_skipped_and_stopped_targets(self):
+        from genesis import autonomous
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            ahead = root / "ahead"
+            ahead.mkdir()
+            autonomous.run(ahead / "campaign-v1.campaign.sqlite", 2)
+            with self.assertRaisesRegex(ValueError, "behind durable state"):
+                autodev._execute(campaign_task("old-target", 1, 1), ahead)
+
+            skipped = root / "skipped"
+            skipped.mkdir()
+            with self.assertRaisesRegex(ValueError, "skip a cycle"):
+                autodev._execute(campaign_task("skipped-target", 1, 2), skipped)
+
+            stopped = root / "stopped"
+            stopped.mkdir()
+            finished = autonomous.run(stopped / "campaign-v1.campaign.sqlite", 12)
+            self.assertEqual("nonimprovement_cap", finished["stop_reason"])
+            with self.assertRaisesRegex(ValueError, "stopped before target cycle"):
+                autodev._execute(campaign_task("after-stop", 1, 6), stopped)
+
     def test_failures_are_bounded_and_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
