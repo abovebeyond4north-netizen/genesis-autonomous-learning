@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 
@@ -61,3 +62,19 @@ def verify_manifest(path, environ):
                             if actual.get(key) != expected.get(key))
         raise ValueError("Manifest identity mismatch: " + ", ".join(mismatches))
     return actual
+
+
+def main(argv=None, environ=None):
+    parser = argparse.ArgumentParser(
+        description="Write or verify a self-identifying run manifest."
+    )
+    parser.add_argument("action", choices=("write", "verify"))
+    parser.add_argument("--manifest", required=True)
+    args = parser.parse_args(argv)
+    environment = os.environ if environ is None else environ
+    operation = write_manifest if args.action == "write" else verify_manifest
+    operation(args.manifest, environment)
+
+
+if __name__ == "__main__":
+    main()
