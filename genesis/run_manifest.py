@@ -49,17 +49,29 @@ def write_manifest(path, environ):
     return manifest
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate manifest key: {key}")
+        result[key] = value
+    return result
+
+
 def verify_manifest(path, environ):
     expected = _expected(environ)
     try:
-        actual = json.loads(Path(path).read_text(encoding="utf-8"))
+        actual = json.loads(Path(path).read_text(encoding="utf-8"),
+                            object_pairs_hook=_unique_object)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("Unreadable manifest") from exc
     if not isinstance(actual, dict):
         raise ValueError("Manifest must be a JSON object")
-    if actual != expected:
-        mismatches = sorted(key for key in set(actual) | set(expected)
-                            if actual.get(key) != expected.get(key))
+    mismatches = sorted(key for key in set(actual) | set(expected)
+                        if key not in actual or key not in expected
+                        or type(actual[key]) is not type(expected[key])
+                        or actual[key] != expected[key])
+    if mismatches:
         raise ValueError("Manifest identity mismatch: " + ", ".join(mismatches))
     return actual
 

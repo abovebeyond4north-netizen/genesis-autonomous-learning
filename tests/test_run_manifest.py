@@ -93,5 +93,20 @@ class RunManifestTests(unittest.TestCase):
                         verify_manifest(path, ENV)
 
 
+    def test_rejects_numeric_type_aliases_and_duplicate_keys(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "run_manifest.json"
+            valid = write_manifest(path, ENV)
+            for field, value in (("run_attempt", True), ("run_attempt", 1.0),
+                                 ("run_id", float(valid["run_id"]))):
+                with self.subTest(field=field, value=value):
+                    path.write_text(json.dumps(dict(valid, **{field: value})), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, field):
+                        verify_manifest(path, ENV)
+            path.write_text('{"run_id":0,' + json.dumps(valid)[1:], encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate manifest key"):
+                verify_manifest(path, ENV)
+
+
 if __name__ == "__main__":
     unittest.main()
