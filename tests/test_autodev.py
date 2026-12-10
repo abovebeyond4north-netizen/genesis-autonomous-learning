@@ -27,6 +27,19 @@ def task(task_id, priority, *, depends=(), blocked=None, attempts=2,
     }
 
 
+def campaign_task(task_id, priority, target_cycle, *, campaign="campaign-v1",
+                  depends=(), blocked=None, attempts=2):
+    return {
+        "id": task_id,
+        "priority": priority,
+        "operation": "bounded_dsl_campaign",
+        "depends_on": list(depends),
+        "blocked_reason": blocked,
+        "max_attempts": attempts,
+        "config": {"campaign_id": campaign, "target_cycle": target_cycle},
+    }
+
+
 def write_plan(path, tasks):
     path.write_text(json.dumps({"schema": autodev.PLAN_SCHEMA, "tasks": tasks}))
 
@@ -143,6 +156,73 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlink"):
                 autodev.run_plan(plan, state, work)
 
+    def test_campaign_targets_require_unique_explicit_sequence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan.json"
+            first = campaign_task("cycle-1", 10, 1)
+            duplicate = campaign_task("cycle-1-copy", 9, 1)
+            write_plan(plan, [first, duplicate])
+            with self.assertRaisesRegex(ValueError, "Duplicate campaign target"):
+                autodev._read_plan(plan)
+
+            second = campaign_task("cycle-2", 9, 2)
+            write_plan(plan, [first, second])
+            with self.assertRaisesRegex(ValueError, "explicitly chained"):
+                autodev._read_plan(plan)
+
+            second["depends_on"] = ["cycle-1"]
+            write_plan(plan, [first, second])
+            tasks, _ = autodev._read_plan(plan)
+            self.assertEqual(["cycle-1", "cycle-2"], [item["id"] for item in tasks])
+
+    def test_campaign_adapter_matches_direct_target_and_advances_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [campaign_task("cycle-1", 10, 1)])
+            controlled = autodev.run_plan(plan, state, work)["completed"][0]["result"]
+
+            from genesis import autonomous
+            direct = autonomous.run(root / "direct.sqlite", 1)
+            self.assertEqual("genesis-autodev-campaign-result-v1", controlled["schema"])
+            self.assertEqual(direct["state"], controlled["campaign"]["state"])
+            self.assertEqual(
+                [record["sha256"] for record in direct["records"]],
+                [record["sha256"] for record in controlled["campaign"]["records"]],
+            )
+            self.assertEqual(1, controlled["target_cycle"])
+            self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
+    def test_outer_crash_after_campaign_commit_does_not_advance_twice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [campaign_task("cycle-1", 10, 1)])
+            execute = autodev._execute
+
+            def crash_after_inner_commit(selected, selected_workdir):
+                execute(selected, selected_workdir)
+                raise KeyboardInterrupt("injected after campaign commit")
+
+            with patch.object(autodev, "_execute", side_effect=crash_after_inner_commit):
+                with self.assertRaises(KeyboardInterrupt):
+                    autodev.run_plan(plan, state, work)
+
+            from genesis import autonomous
+            inner = work / "campaign-v1.campaign.sqlite"
+            self.assertEqual(1, autonomous.run(inner, 0)["state"]["cycle"])
+            recovered = autodev.run_plan(plan, state, work)
+            self.assertEqual(1, recovered["completed"][0]["result"]["campaign"]["state"]["cycle"])
+            self.assertEqual(1, autonomous.run(inner, 0)["state"]["cycle"])
+
+            first = campaign_task("cycle-1", 10, 1)
+            second = campaign_task("cycle-2", 9, 2, depends=("cycle-1",))
+            write_plan(plan, [first, second])
+            advanced = autodev.run_plan(plan, state, work)
+            self.assertEqual("cycle-2", advanced["completed"][0]["id"])
+            self.assertEqual(2, autonomous.run(inner, 0)["state"]["cycle"])
+
     def test_failures_are_bounded_and_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -194,3 +274,4 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -17,11 +17,15 @@ without changing the direct training result.
 
 ## Frozen version-1 boundary
 
-The plan is JSON data. The only allowlisted operation is
-`checkpoint_training`, which calls the existing bounded `run_checkpointed`
-function. The controller does not execute plan-supplied code or shell commands,
-use the network, access a protected evaluator, alter costs or permissions,
-change promotion rules, merge code, or create more schedules.
+The plan is JSON data. The allowlisted `checkpoint_training` operation calls
+the existing bounded `run_checkpointed` function. On the experimental PR
+only, `bounded_dsl_campaign` can address one cumulative target cycle in the
+local DSL campaign. It is opt-in, uses a safe campaign id, advances at most one
+cycle, and keeps all retained macros inside the campaign's isolated SQLite
+evidence. It cannot activate a macro in the learner. The controller does not
+execute plan-supplied code or shell commands, use the network, access a
+protected evaluator, alter costs or permissions, change promotion rules, merge
+code, or create more schedules.
 
 The SQLite ledger provides a single-writer transaction, immutable task specs,
 append-only plan evolution, dependency and blocked-state tracking, bounded retry
@@ -30,6 +34,12 @@ checkpoint remains the source of truth for episode-level interruption recovery.
 If a process ends between checkpoint writes and ledger commit, the next run
 re-enters the same task with explicit checkpoint resume. Existing task mutation
 or removal fails closed.
+
+The nested campaign ledger uses a stricter cumulative-target contract. If its
+cycle commits before the outer controller receipt, retry reads that target and
+records it without advancing again. Targets for one campaign must be unique,
+contiguous and explicitly dependency-chained. Behind-state, skipped-cycle and
+early-stop conditions fail closed.
 
 ## Acceptance and negative controls
 
@@ -40,6 +50,10 @@ or removal fails closed.
 - rejection of task mutation, removal, dependency cycles, non-allowlisted
   operations, symlink work paths, and out-of-range budgets;
 - terminal stop at the task's bounded attempt ceiling.
+- direct versus controlled campaign state and receipt-digest parity;
+- injected interruption after the inner campaign commit without a second
+  campaign-cycle advance;
+- rejection of duplicate, skipped or unchained campaign targets.
 
 Run a single bounded item:
 
@@ -54,3 +68,4 @@ python -m genesis.autodev \
 Rollback is deletion of the controller branch or, after integration, reverting
 its merge commit. Learner defaults and the existing checkpoint implementation
 are unchanged.
+
