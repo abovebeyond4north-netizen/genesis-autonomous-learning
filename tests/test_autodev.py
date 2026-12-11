@@ -148,6 +148,34 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlink"):
                 autodev.run_plan(plan, state, work)
 
+    def test_duplicate_plan_keys_fail_before_state_or_work_creation(self):
+        valid = json.dumps({
+            "schema": autodev.PLAN_SCHEMA,
+            "tasks": [task("duplicate-control", 1)],
+        })
+        cases = {
+            "root-conflict": valid.replace(
+                f'"schema": "{autodev.PLAN_SCHEMA}"',
+                f'"schema": "wrong", "schema": "{autodev.PLAN_SCHEMA}"',
+                1,
+            ),
+            "task-identical": valid.replace(
+                '"priority": 1', '"priority": 1, "priority": 1', 1
+            ),
+            "config-conflict": valid.replace(
+                '"budget": 40', '"budget": 1, "budget": 40', 1
+            ),
+        }
+        for name, raw in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+                plan.write_text(raw)
+                with self.assertRaisesRegex(ValueError, "Duplicate plan key"):
+                    autodev.run_plan(plan, state, work)
+                self.assertFalse(state.exists())
+                self.assertFalse(work.exists())
+
     def test_writer_contention_fails_with_stable_error_and_recovers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
