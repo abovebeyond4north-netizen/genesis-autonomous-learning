@@ -38,6 +38,15 @@ def _digest(value) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate plan key: {key}")
+        result[key] = value
+    return result
+
+
 def _read_plan(path: Path) -> tuple[list[dict], str]:
     path = Path(path)
     if path.is_symlink() or not path.is_file():
@@ -46,7 +55,7 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
     if len(data) > MAX_PLAN_BYTES:
         raise ValueError("Plan exceeds size limit")
     try:
-        plan = json.loads(data)
+        plan = json.loads(data, object_pairs_hook=_unique_object)
     except (json.JSONDecodeError, UnicodeError, RecursionError) as exc:
         raise ValueError("Malformed plan") from exc
     if not isinstance(plan, dict) or set(plan) != {"schema", "tasks"}:
