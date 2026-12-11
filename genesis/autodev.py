@@ -1,8 +1,9 @@
 """Bounded, restartable controller for pre-authorized Genesis experiments.
 
-The controller consumes data, not code.  Its only operation in version 1 is the
-existing checkpointed training experiment; it cannot run commands, contact a
-provider, change evaluation rules, or promote a result.
+The controller consumes data, not code.  Its allowlist contains the existing
+checkpointed training experiment and, only when the experimental module is
+present, one cumulative cycle of its bounded local DSL campaign.  It cannot run
+commands, contact a provider, change evaluation rules, or promote a result.
 """
 from __future__ import annotations
 
@@ -26,8 +27,11 @@ TASK_FIELDS = {
     "id", "priority", "operation", "depends_on", "blocked_reason",
     "max_attempts", "config",
 }
-CONFIG_FIELDS = {"episodes", "seed", "budget", "use_macros"}
+TRAINING_CONFIG_FIELDS = {"episodes", "seed", "budget", "use_macros"}
+CAMPAIGN_CONFIG_FIELDS = {"campaign_id", "target_cycle"}
+OPERATIONS = {"checkpoint_training", "bounded_dsl_campaign"}
 COMPLETION_SCHEMA = "genesis-autodev-completion-v2"
+CAMPAIGN_COMPLETION_SCHEMA = "genesis-autodev-campaign-completion-v1"
 
 
 def _canonical(value) -> str:
@@ -71,7 +75,8 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
             raise ValueError("Priority outside bounded range")
         if type(attempts) is not int or not 1 <= attempts <= 5:
             raise ValueError("Attempt count outside bounded range")
-        if raw["operation"] != "checkpoint_training":
+        operation = raw["operation"]
+        if operation not in OPERATIONS:
             raise ValueError("Operation is not allowlisted")
         depends = raw["depends_on"]
         if (not isinstance(depends, list) or len(depends) != len(set(depends))
@@ -82,25 +87,37 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
         if blocked is not None and (not isinstance(blocked, str) or not 1 <= len(blocked) <= 500):
             raise ValueError("Invalid blocked reason")
         config = raw["config"]
-        if not isinstance(config, dict) or set(config) != CONFIG_FIELDS:
+        if not isinstance(config, dict):
             raise ValueError("Invalid task configuration")
-        episodes, seed, budget, use_macros = (
-            config["episodes"], config["seed"], config["budget"], config["use_macros"]
-        )
-        if type(episodes) is not int or not 1 <= episodes <= MAX_EPISODES:
-            raise ValueError("Episode target outside bounded range")
-        if type(seed) is not int or not -(2**63) <= seed < 2**63:
-            raise ValueError("Seed outside bounded range")
-        if type(budget) is not int or not 1 <= budget <= 10_000:
-            raise ValueError("Budget outside bounded range")
-        if type(use_macros) is not bool:
-            raise ValueError("Expected boolean macro flag")
+        if operation == "checkpoint_training":
+            if set(config) != TRAINING_CONFIG_FIELDS:
+                raise ValueError("Invalid training configuration")
+            episodes, seed, budget, use_macros = (
+                config["episodes"], config["seed"], config["budget"], config["use_macros"]
+            )
+            if type(episodes) is not int or not 1 <= episodes <= MAX_EPISODES:
+                raise ValueError("Episode target outside bounded range")
+            if type(seed) is not int or not -(2**63) <= seed < 2**63:
+                raise ValueError("Seed outside bounded range")
+            if type(budget) is not int or not 1 <= budget <= 10_000:
+                raise ValueError("Budget outside bounded range")
+            if type(use_macros) is not bool:
+                raise ValueError("Expected boolean macro flag")
+        else:
+            if set(config) != CAMPAIGN_CONFIG_FIELDS:
+                raise ValueError("Invalid campaign configuration")
+            campaign_id, target_cycle = config["campaign_id"], config["target_cycle"]
+            if not isinstance(campaign_id, str) or not TASK_ID.fullmatch(campaign_id):
+                raise ValueError("Invalid campaign id")
+            if type(target_cycle) is not int or not 1 <= target_cycle <= 12:
+                raise ValueError("Campaign target outside bounded range")
         tasks.append(raw)
 
     for task in tasks:
         if any(dependency not in seen for dependency in task["depends_on"]):
             raise ValueError("Dependency is absent from plan")
     _reject_cycles(tasks)
+    _validate_campaign_sequence(tasks)
     return tasks, _digest(plan)
 
 
@@ -122,6 +139,24 @@ def _reject_cycles(tasks: list[dict]) -> None:
 
     for task_id in dependencies:
         visit(task_id)
+
+
+def _validate_campaign_sequence(tasks: list[dict]) -> None:
+    """Require one explicitly chained task for each cumulative campaign cycle."""
+    campaign_tasks: dict[tuple[str, int], dict] = {}
+    for task in tasks:
+        if task["operation"] != "bounded_dsl_campaign":
+            continue
+        key = (task["config"]["campaign_id"], task["config"]["target_cycle"])
+        if key in campaign_tasks:
+            raise ValueError("Duplicate campaign target")
+        campaign_tasks[key] = task
+    for (campaign_id, target_cycle), task in campaign_tasks.items():
+        if target_cycle == 1:
+            continue
+        prior = campaign_tasks.get((campaign_id, target_cycle - 1))
+        if prior is None or prior["id"] not in task["depends_on"]:
+            raise ValueError("Campaign targets must be explicitly chained")
 
 
 def _is_writer_contention(exc: sqlite3.OperationalError) -> bool:
@@ -249,7 +284,52 @@ def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
     }
 
 
+def _campaign_evidence(task: dict, result: dict, workdir: Path) -> dict[str, str]:
+    """Bind a campaign result to its immutable target record and executor."""
+    from . import autonomous
+
+    config = task["config"]
+    target = config["target_cycle"]
+    path = workdir / f"{config['campaign_id']}.campaign.sqlite"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a real campaign state database")
+    status = autonomous.run(path, 0)
+    records = status["records"]
+    if len(records) < target:
+        raise ValueError("Campaign target is absent from durable state")
+    prefix = records[:target]
+    state = autonomous.initial()
+    for record in prefix:
+        state = autonomous.advance(state, record["receipt"])
+    campaign = result.get("campaign") if isinstance(result, dict) else None
+    if (set(result) != {"schema", "campaign_id", "target_cycle", "campaign"}
+            or result["schema"] != "genesis-autodev-campaign-result-v1"
+            or result["campaign_id"] != config["campaign_id"]
+            or result["target_cycle"] != target
+            or not isinstance(campaign, dict)
+            or set(campaign) != {
+                "state", "stop_reason", "steps_completed_this_call", "records", "scope"
+            }
+            or campaign["state"] != state
+            or campaign["stop_reason"] != autonomous.stop_reason(state)
+            or type(campaign["steps_completed_this_call"]) is not int
+            or campaign["steps_completed_this_call"] not in (0, 1)
+            or campaign["records"] != prefix
+            or campaign["scope"] != status["scope"]):
+        raise ValueError("Campaign completion binding mismatch")
+    return {
+        "campaign_record_sha256": prefix[-1]["sha256"],
+        "executor_sha256": _digest(autonomous.identity()),
+    }
+
+
 def _completion_receipt(task: dict, result: dict, workdir: Path) -> dict:
+    if task["operation"] == "bounded_dsl_campaign":
+        return {
+            "schema": CAMPAIGN_COMPLETION_SCHEMA,
+            "result": result,
+            **_campaign_evidence(task, result, workdir),
+        }
     return {
         "schema": COMPLETION_SCHEMA,
         "result": result,
@@ -275,8 +355,18 @@ def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
                 if (not isinstance(stored, dict) or _canonical(stored) != row["result"]
                         or _digest(stored) != row["result_sha256"]):
                     raise ValueError("Result evidence mismatch")
-                evidence = _checkpoint_evidence(spec, workdir)
-                if stored.get("schema") == COMPLETION_SCHEMA:
+                if spec["operation"] == "bounded_dsl_campaign":
+                    if (stored.get("schema") != CAMPAIGN_COMPLETION_SCHEMA
+                            or set(stored) != {
+                                "schema", "result", "campaign_record_sha256", "executor_sha256"
+                            } or not isinstance(stored["result"], dict)):
+                        raise ValueError("Campaign completion binding mismatch")
+                    evidence = _campaign_evidence(spec, stored["result"], workdir)
+                    if (stored["campaign_record_sha256"] != evidence["campaign_record_sha256"]
+                            or stored["executor_sha256"] != evidence["executor_sha256"]):
+                        raise ValueError("Campaign completion binding mismatch")
+                elif stored.get("schema") == COMPLETION_SCHEMA:
+                    evidence = _checkpoint_evidence(spec, workdir)
                     if (set(stored) != {
                             "schema", "result", "checkpoint_sha256", "executor_sha256"
                         } or not isinstance(stored["result"], dict)
@@ -287,12 +377,13 @@ def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
                     # Version-1 stored the raw result. Upgrade it only after the
                     # associated checkpoint validates against the current task
                     # and executor identity.
+                    evidence = _checkpoint_evidence(spec, workdir)
                     receipt = {"schema": COMPLETION_SCHEMA, "result": stored, **evidence}
                     connection.execute(
                         "UPDATE tasks SET result = ?, result_sha256 = ? WHERE id = ?",
                         (_canonical(receipt), _digest(receipt), task_id),
                     )
-            except (ValueError, TypeError, RecursionError) as exc:
+            except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, RecursionError) as exc:
                 raise ValueError(f"Invalid completed receipt: {task_id}") from exc
         elif row["result"] is not None or row["result_sha256"] is not None:
             raise ValueError(f"Unexpected completion evidence: {task_id}")
@@ -327,18 +418,44 @@ def _safe_workdir(path: Path) -> Path:
 
 
 def _execute(task: dict, workdir: Path) -> dict:
-    checkpoint = workdir / f"{task['id']}.json"
-    if checkpoint.is_symlink():
-        raise ValueError("Task checkpoint cannot be a symlink")
     config = task["config"]
-    return run_checkpointed(
-        checkpoint,
-        config["episodes"],
-        config["seed"],
-        config["budget"],
-        resume=checkpoint.exists(),
-        use_macros=config["use_macros"],
-    )
+    if task["operation"] == "checkpoint_training":
+        checkpoint = workdir / f"{task['id']}.json"
+        if checkpoint.is_symlink():
+            raise ValueError("Task checkpoint cannot be a symlink")
+        return run_checkpointed(
+            checkpoint,
+            config["episodes"],
+            config["seed"],
+            config["budget"],
+            resume=checkpoint.exists(),
+            use_macros=config["use_macros"],
+        )
+
+    # The campaign has its own transactional ledger. Address it by a cumulative
+    # target rather than "N more steps" so an outer-ledger crash cannot advance
+    # it twice when this task is retried.
+    from . import autonomous
+
+    campaign_state = workdir / f"{config['campaign_id']}.campaign.sqlite"
+    if campaign_state.is_symlink():
+        raise ValueError("Campaign state cannot be a symlink")
+    status = autonomous.run(campaign_state, 0)
+    current = status["state"]["cycle"]
+    target = config["target_cycle"]
+    if current > target:
+        raise ValueError("Campaign target is behind durable state")
+    if current < target - 1:
+        raise ValueError("Campaign target would skip a cycle")
+    result = autonomous.run(campaign_state, 1) if current < target else status
+    if result["state"]["cycle"] != target:
+        raise ValueError("Campaign stopped before target cycle")
+    return {
+        "schema": "genesis-autodev-campaign-result-v1",
+        "campaign_id": config["campaign_id"],
+        "target_cycle": target,
+        "campaign": result,
+    }
 
 
 def _counts(connection: sqlite3.Connection) -> dict[str, int]:
