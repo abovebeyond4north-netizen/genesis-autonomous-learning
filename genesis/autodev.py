@@ -229,11 +229,7 @@ def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
             data = checkpoint_file.read(checkpoint_module.MAX_BYTES + 1)
         if len(data) > checkpoint_module.MAX_BYTES:
             raise ValueError("Checkpoint exceeds size limit")
-        envelope = json.loads(data)
-        if (not isinstance(envelope, dict)
-                or set(envelope) != {"payload", "sha256"}
-                or _digest(envelope["payload"]) != envelope["sha256"]):
-            raise ValueError("Checkpoint checksum mismatch")
+        envelope = checkpoint_module._decode_envelope(data)
         payload = envelope["payload"]
         identity = checkpoint_module._identity()
         config = task["config"]
