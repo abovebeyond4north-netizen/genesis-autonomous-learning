@@ -63,6 +63,29 @@ class CheckpointTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 checkpoint.run_checkpointed(p, 20, 42, 120, resume=True)
 
+    def test_duplicate_keys_rejected_before_resume(self):
+        with tempfile.TemporaryDirectory() as d:
+            original = Path(d) / 'original.json'
+            checkpoint.run_checkpointed(original, 2, 7, 20, use_macros=False)
+            raw = original.read_text()
+            envelope = json.loads(raw)
+            payload = json.dumps(envelope['payload'], separators=(',', ':'))
+            checksum = json.dumps(envelope['sha256'])
+            cases = {
+                'root': '{"payload":null,"payload":' + payload + ',"sha256":' + checksum + '}',
+                'nested': raw.replace('"seed":7', '"seed":999,"seed":7', 1),
+            }
+            for name, encoded in cases.items():
+                with self.subTest(name=name):
+                    path = Path(d) / f'{name}.json'
+                    path.write_text(encoded)
+                    before = path.read_bytes()
+                    with self.assertRaisesRegex(ValueError, 'Duplicate checkpoint key'):
+                        checkpoint.run_checkpointed(
+                            path, 2, 7, 20, resume=True, use_macros=False,
+                        )
+                    self.assertEqual(before, path.read_bytes())
+
     def test_same_target_noop(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d)/'run.json'

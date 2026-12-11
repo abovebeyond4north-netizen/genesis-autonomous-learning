@@ -237,6 +237,29 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             self.assertEqual(64, len(migrated["checkpoint_sha256"]))
             self.assertEqual(64, len(migrated["executor_sha256"]))
 
+    def test_legacy_completion_rejects_duplicate_checkpoint_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("legacy", 1, episodes=2, seed=7, budget=20, macros=False)])
+            result = autodev.run_plan(plan, state, work)["completed"][0]["result"]
+            encoded = autodev._canonical(result)
+            with sqlite3.connect(state) as connection:
+                connection.execute(
+                    "UPDATE tasks SET result = ?, result_sha256 = ? WHERE id = 'legacy'",
+                    (encoded, autodev._digest(result)),
+                )
+
+            checkpoint_path = work / "legacy.json"
+            raw = checkpoint_path.read_text()
+            checkpoint_path.write_text(
+                raw.replace('"seed":7', '"seed":999,"seed":7', 1)
+            )
+            with patch.object(autodev, "_execute", side_effect=AssertionError("must not execute")) as execute:
+                with self.assertRaisesRegex(ValueError, "Invalid completed receipt"):
+                    autodev.run_plan(plan, state, work)
+                execute.assert_not_called()
+
     def test_failures_are_bounded_and_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

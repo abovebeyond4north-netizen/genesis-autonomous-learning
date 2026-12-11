@@ -31,6 +31,24 @@ def _digest(value):
     return hashlib.sha256(_canonical(value)).hexdigest()
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate checkpoint key: {key}")
+        result[key] = value
+    return result
+
+
+def _decode_envelope(data):
+    envelope = json.loads(data, object_pairs_hook=_unique_object)
+    if (not isinstance(envelope, dict)
+            or set(envelope) != {"payload", "sha256"}
+            or _digest(envelope["payload"]) != envelope["sha256"]):
+        raise ValueError("Checkpoint checksum mismatch")
+    return envelope
+
+
 def _identity():
     root = Path(__file__).parent
     names = ("checkpoint.py", "archive.py", "curriculum.py", "program.py", "skills.py", "synth.py", "tasks.py")
@@ -64,10 +82,7 @@ def _read(path):
     if len(data) > MAX_BYTES:
         raise ValueError("Checkpoint exceeds size limit")
     try:
-        envelope = json.loads(data)
-        if not isinstance(envelope, dict) or set(envelope) != {"payload", "sha256"} or _digest(envelope["payload"]) != envelope["sha256"]:
-            raise ValueError("Checkpoint checksum mismatch")
-        return envelope["payload"]
+        return _decode_envelope(data)["payload"]
     except (TypeError, KeyError, UnicodeError, RecursionError) as exc:
         raise ValueError("Malformed checkpoint") from exc
 
