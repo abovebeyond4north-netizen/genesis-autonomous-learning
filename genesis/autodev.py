@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sqlite3
 
+from . import checkpoint as checkpoint_module
 from .checkpoint import MAX_EPISODES, run_checkpointed
 
 
@@ -29,6 +30,8 @@ TASK_FIELDS = {
 TRAINING_CONFIG_FIELDS = {"episodes", "seed", "budget", "use_macros"}
 CAMPAIGN_CONFIG_FIELDS = {"campaign_id", "target_cycle"}
 OPERATIONS = {"checkpoint_training", "bounded_dsl_campaign"}
+COMPLETION_SCHEMA = "genesis-autodev-completion-v2"
+CAMPAIGN_COMPLETION_SCHEMA = "genesis-autodev-campaign-completion-v1"
 
 
 def _canonical(value) -> str:
@@ -156,6 +159,20 @@ def _validate_campaign_sequence(tasks: list[dict]) -> None:
             raise ValueError("Campaign targets must be explicitly chained")
 
 
+def _is_writer_contention(exc: sqlite3.OperationalError) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _begin_writer(connection: sqlite3.Connection) -> None:
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        if _is_writer_contention(exc):
+            raise RuntimeError("Another controller writer is active") from exc
+        raise
+
+
 def _connect(state: Path) -> sqlite3.Connection:
     state = Path(state)
     if state.is_symlink():
@@ -163,32 +180,39 @@ def _connect(state: Path) -> sqlite3.Connection:
     state.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(state, timeout=0, isolation_level=None)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA journal_mode = WAL")
-    connection.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS tasks (
-            id TEXT PRIMARY KEY,
-            priority INTEGER NOT NULL,
-            spec TEXT NOT NULL,
-            spec_sha256 TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('queued', 'completed', 'failed')),
-            attempts INTEGER NOT NULL DEFAULT 0,
-            result TEXT,
-            result_sha256 TEXT,
-            last_error TEXT
-        );
-        CREATE TABLE IF NOT EXISTS plan_revisions (
-            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
-            sha256 TEXT NOT NULL UNIQUE
-        );
-        """
-    )
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                priority INTEGER NOT NULL,
+                spec TEXT NOT NULL,
+                spec_sha256 TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('queued', 'completed', 'failed')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                result TEXT,
+                result_sha256 TEXT,
+                last_error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS plan_revisions (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                sha256 TEXT NOT NULL UNIQUE
+            );
+            """
+        )
+    except sqlite3.OperationalError as exc:
+        connection.close()
+        if _is_writer_contention(exc):
+            raise RuntimeError("Another controller writer is active") from exc
+        raise
     return connection
 
 
-def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str) -> None:
-    connection.execute("BEGIN IMMEDIATE")
+def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str,
+               workdir: Path) -> None:
+    _begin_writer(connection)
     try:
         existing = {
             row["id"]: row for row in connection.execute(
@@ -210,7 +234,7 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str)
                 "INSERT INTO tasks(id, priority, spec, spec_sha256, status) VALUES (?, ?, ?, ?, 'queued')",
                 (task["id"], task["priority"], encoded, sha),
             )
-        _validate_receipts(connection)
+        _validate_receipts(connection, workdir)
         connection.execute(
             "INSERT OR IGNORE INTO plan_revisions(sha256) VALUES (?)", (plan_sha,)
         )
@@ -220,7 +244,100 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str)
         raise
 
 
-def _validate_receipts(connection: sqlite3.Connection) -> None:
+def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
+    """Bind a completed result to its real checkpoint and current executor."""
+    task_id = task["id"]
+    path = workdir / f"{task_id}.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Expected a real checkpoint file")
+        with path.open("rb") as checkpoint_file:
+            data = checkpoint_file.read(checkpoint_module.MAX_BYTES + 1)
+        if len(data) > checkpoint_module.MAX_BYTES:
+            raise ValueError("Checkpoint exceeds size limit")
+        envelope = json.loads(data)
+        if (not isinstance(envelope, dict)
+                or set(envelope) != {"payload", "sha256"}
+                or _digest(envelope["payload"]) != envelope["sha256"]):
+            raise ValueError("Checkpoint checksum mismatch")
+        payload = envelope["payload"]
+        identity = checkpoint_module._identity()
+        config = task["config"]
+        if (not isinstance(payload, dict)
+                or set(payload) != {"version", "identity", "config", "rng", "events"}
+                or type(payload["version"]) is not int or payload["version"] != 1
+                or payload["identity"] != identity
+                or payload["config"] != {
+                    "seed": config["seed"],
+                    "budget": config["budget"],
+                    "use_macros": config["use_macros"],
+                }
+                or not isinstance(payload["events"], list)
+                or len(payload["events"]) != config["episodes"]):
+            raise ValueError("Checkpoint evidence mismatch")
+        checkpoint_sha256 = hashlib.sha256(data).hexdigest()
+    except (OSError, TypeError, KeyError, ValueError, UnicodeError, RecursionError) as exc:
+        raise ValueError(f"Invalid completed checkpoint: {task_id}") from exc
+    return {
+        "checkpoint_sha256": checkpoint_sha256,
+        "executor_sha256": _digest(identity),
+    }
+
+
+def _campaign_evidence(task: dict, result: dict, workdir: Path) -> dict[str, str]:
+    """Bind a campaign result to its immutable target record and executor."""
+    from . import autonomous
+
+    config = task["config"]
+    target = config["target_cycle"]
+    path = workdir / f"{config['campaign_id']}.campaign.sqlite"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a real campaign state database")
+    status = autonomous.run(path, 0)
+    records = status["records"]
+    if len(records) < target:
+        raise ValueError("Campaign target is absent from durable state")
+    prefix = records[:target]
+    state = autonomous.initial()
+    for record in prefix:
+        state = autonomous.advance(state, record["receipt"])
+    campaign = result.get("campaign") if isinstance(result, dict) else None
+    if (set(result) != {"schema", "campaign_id", "target_cycle", "campaign"}
+            or result["schema"] != "genesis-autodev-campaign-result-v1"
+            or result["campaign_id"] != config["campaign_id"]
+            or result["target_cycle"] != target
+            or not isinstance(campaign, dict)
+            or set(campaign) != {
+                "state", "stop_reason", "steps_completed_this_call", "records", "scope"
+            }
+            or campaign["state"] != state
+            or campaign["stop_reason"] != autonomous.stop_reason(state)
+            or type(campaign["steps_completed_this_call"]) is not int
+            or campaign["steps_completed_this_call"] not in (0, 1)
+            or campaign["records"] != prefix
+            or campaign["scope"] != status["scope"]):
+        raise ValueError("Campaign completion binding mismatch")
+    return {
+        "campaign_record_sha256": prefix[-1]["sha256"],
+        "executor_sha256": _digest(autonomous.identity()),
+    }
+
+
+def _completion_receipt(task: dict, result: dict, workdir: Path) -> dict:
+    if task["operation"] == "bounded_dsl_campaign":
+        return {
+            "schema": CAMPAIGN_COMPLETION_SCHEMA,
+            "result": result,
+            **_campaign_evidence(task, result, workdir),
+        }
+    return {
+        "schema": COMPLETION_SCHEMA,
+        "result": result,
+        **_checkpoint_evidence(task, workdir),
+    }
+
+
+def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
     """Reject inconsistent persisted completion evidence before task selection."""
     for row in connection.execute("SELECT * FROM tasks"):
         task_id = row["id"]
@@ -234,11 +351,39 @@ def _validate_receipts(connection: sqlite3.Connection) -> None:
             raise ValueError(f"Invalid persisted task state: {task_id}")
         if status == "completed":
             try:
-                result = json.loads(row["result"])
-                if (not isinstance(result, dict) or _canonical(result) != row["result"]
-                        or _digest(result) != row["result_sha256"]):
+                stored = json.loads(row["result"])
+                if (not isinstance(stored, dict) or _canonical(stored) != row["result"]
+                        or _digest(stored) != row["result_sha256"]):
                     raise ValueError("Result evidence mismatch")
-            except (ValueError, TypeError, RecursionError) as exc:
+                if spec["operation"] == "bounded_dsl_campaign":
+                    if (stored.get("schema") != CAMPAIGN_COMPLETION_SCHEMA
+                            or set(stored) != {
+                                "schema", "result", "campaign_record_sha256", "executor_sha256"
+                            } or not isinstance(stored["result"], dict)):
+                        raise ValueError("Campaign completion binding mismatch")
+                    evidence = _campaign_evidence(spec, stored["result"], workdir)
+                    if (stored["campaign_record_sha256"] != evidence["campaign_record_sha256"]
+                            or stored["executor_sha256"] != evidence["executor_sha256"]):
+                        raise ValueError("Campaign completion binding mismatch")
+                elif stored.get("schema") == COMPLETION_SCHEMA:
+                    evidence = _checkpoint_evidence(spec, workdir)
+                    if (set(stored) != {
+                            "schema", "result", "checkpoint_sha256", "executor_sha256"
+                        } or not isinstance(stored["result"], dict)
+                            or stored["checkpoint_sha256"] != evidence["checkpoint_sha256"]
+                            or stored["executor_sha256"] != evidence["executor_sha256"]):
+                        raise ValueError("Completion binding mismatch")
+                else:
+                    # Version-1 stored the raw result. Upgrade it only after the
+                    # associated checkpoint validates against the current task
+                    # and executor identity.
+                    evidence = _checkpoint_evidence(spec, workdir)
+                    receipt = {"schema": COMPLETION_SCHEMA, "result": stored, **evidence}
+                    connection.execute(
+                        "UPDATE tasks SET result = ?, result_sha256 = ? WHERE id = ?",
+                        (_canonical(receipt), _digest(receipt), task_id),
+                    )
+            except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, RecursionError) as exc:
                 raise ValueError(f"Invalid completed receipt: {task_id}") from exc
         elif row["result"] is not None or row["result_sha256"] is not None:
             raise ValueError(f"Unexpected completion evidence: {task_id}")
@@ -287,7 +432,7 @@ def _execute(task: dict, workdir: Path) -> dict:
             use_macros=config["use_macros"],
         )
 
-    # The campaign has its own transactional ledger.  Address it by a cumulative
+    # The campaign has its own transactional ledger. Address it by a cumulative
     # target rather than "N more steps" so an outer-ledger crash cannot advance
     # it twice when this task is retried.
     from . import autonomous
@@ -320,6 +465,78 @@ def _counts(connection: sqlite3.Connection) -> dict[str, int]:
     return counts
 
 
+def _dispositions(connection: sqlite3.Connection) -> dict[str, list]:
+    """Explain why each queued task is or is not currently selectable."""
+    rows = list(connection.execute(
+        "SELECT id, priority, spec, status FROM tasks ORDER BY priority DESC, id ASC"
+    ))
+    status = {row["id"]: row["status"] for row in rows}
+    specs = {row["id"]: json.loads(row["spec"]) for row in rows}
+    cause_cache: dict[str, tuple[set[str], set[str]]] = {}
+
+    def terminal_causes(task_id: str) -> tuple[set[str], set[str]]:
+        """Return failed and explicitly blocked roots reachable from a task."""
+        cached = cause_cache.get(task_id)
+        if cached is not None:
+            return cached
+        if status[task_id] == "failed":
+            causes = ({task_id}, set())
+        elif status[task_id] == "completed":
+            causes = (set(), set())
+        elif specs[task_id]["blocked_reason"] is not None:
+            causes = (set(), {task_id})
+        else:
+            failed: set[str] = set()
+            blocked: set[str] = set()
+            for dependency in specs[task_id]["depends_on"]:
+                dependency_failed, dependency_blocked = terminal_causes(dependency)
+                failed.update(dependency_failed)
+                blocked.update(dependency_blocked)
+            causes = (failed, blocked)
+        cause_cache[task_id] = causes
+        return causes
+
+    result: dict[str, list] = {
+        "ready": [],
+        "blocked": [],
+        "blocked_dependencies": [],
+        "waiting": [],
+        "failed_dependencies": [],
+    }
+    for row in rows:
+        if row["status"] != "queued":
+            continue
+        spec = specs[row["id"]]
+        blocked_reason = spec["blocked_reason"]
+        if blocked_reason is not None:
+            result["blocked"].append({"id": row["id"], "reason": blocked_reason})
+            continue
+        failed_roots, blocked_roots = terminal_causes(row["id"])
+        failed = sorted(failed_roots)
+        if failed:
+            result["failed_dependencies"].append({
+                "id": row["id"], "dependencies": failed,
+            })
+            continue
+        blocked = sorted(blocked_roots)
+        if blocked:
+            result["blocked_dependencies"].append({
+                "id": row["id"], "dependencies": blocked,
+            })
+            continue
+        waiting = sorted(
+            dependency for dependency in spec["depends_on"]
+            if status[dependency] != "completed"
+        )
+        if waiting:
+            result["waiting"].append({
+                "id": row["id"], "dependencies": waiting,
+            })
+            continue
+        result["ready"].append(row["id"])
+    return result
+
+
 def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> dict:
     """Execute up to ``max_tasks`` ready items from an immutable, append-only plan."""
     if type(max_tasks) is not int or not 1 <= max_tasks <= MAX_BATCH:
@@ -329,13 +546,10 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
     connection = _connect(Path(state))
     completed: list[dict] = []
     try:
-        _sync_plan(connection, tasks, plan_sha)
+        _sync_plan(connection, tasks, plan_sha, workdir)
         for _ in range(max_tasks):
-            try:
-                connection.execute("BEGIN IMMEDIATE")
-            except sqlite3.OperationalError as exc:
-                raise RuntimeError("Another controller writer is active") from exc
-            _validate_receipts(connection)
+            _begin_writer(connection)
+            _validate_receipts(connection, workdir)
             row = _select(connection)
             if row is None:
                 connection.commit()
@@ -348,6 +562,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
             )
             try:
                 result = _execute(task, workdir)
+                receipt = _completion_receipt(task, result, workdir)
             except Exception as exc:
                 terminal = attempt >= task["max_attempts"]
                 connection.execute(
@@ -362,11 +577,12 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
                     "failed_task": task["id"],
                     "terminal": terminal,
                     "counts": _counts(connection),
+                    "dispositions": _dispositions(connection),
                 }
-            encoded = _canonical(result)
+            encoded = _canonical(receipt)
             connection.execute(
                 "UPDATE tasks SET status = 'completed', result = ?, result_sha256 = ?, last_error = NULL WHERE id = ?",
-                (encoded, _digest(result), task["id"]),
+                (encoded, _digest(receipt), task["id"]),
             )
             connection.commit()
             completed.append({"id": task["id"], "result": result, "result_sha256": _digest(result)})
@@ -377,6 +593,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
             "failed_task": None,
             "terminal": False,
             "counts": _counts(connection),
+            "dispositions": _dispositions(connection),
         }
     finally:
         if connection.in_transaction:

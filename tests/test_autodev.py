@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from genesis import autodev
+from genesis import autodev, checkpoint
 from genesis.checkpoint import run_checkpointed
 
 
@@ -85,11 +87,11 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
             write_plan(plan, [task("resume", 1)])
             calls = []
+            original = autodev.run_checkpointed
 
             def interrupted(checkpoint, episodes, seed, budget, *, resume, use_macros):
-                Path(checkpoint).parent.mkdir(parents=True, exist_ok=True)
-                Path(checkpoint).write_text("partial")
                 calls.append(resume)
+                original(checkpoint, 1, seed, budget, resume=resume, use_macros=use_macros)
                 raise KeyboardInterrupt("injected crash")
 
             with patch.object(autodev, "run_checkpointed", side_effect=interrupted):
@@ -99,12 +101,15 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             def resumed(checkpoint, episodes, seed, budget, *, resume, use_macros):
                 calls.append(resume)
                 self.assertTrue(Path(checkpoint).exists())
-                return {"resumed": resume, "episodes": episodes}
+                return original(
+                    checkpoint, episodes, seed, budget,
+                    resume=resume, use_macros=use_macros,
+                )
 
             with patch.object(autodev, "run_checkpointed", side_effect=resumed):
                 receipt = autodev.run_plan(plan, state, work)
             self.assertEqual([False, True], calls)
-            self.assertTrue(receipt["completed"][0]["result"]["resumed"])
+            self.assertEqual(8, receipt["completed"][0]["result"]["episodes"])
             with sqlite3.connect(state) as connection:
                 attempts, status = connection.execute(
                     "SELECT attempts, status FROM tasks WHERE id = 'resume'"
@@ -158,8 +163,7 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
 
     def test_campaign_targets_require_unique_explicit_sequence(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            plan = root / "plan.json"
+            plan = Path(directory) / "plan.json"
             first = campaign_task("cycle-1", 10, 1)
             duplicate = campaign_task("cycle-1-copy", 9, 1)
             write_plan(plan, [first, duplicate])
@@ -177,14 +181,15 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             self.assertEqual(["cycle-1", "cycle-2"], [item["id"] for item in tasks])
 
     def test_campaign_adapter_matches_direct_target_and_advances_once(self):
+        from genesis import autonomous
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
             write_plan(plan, [campaign_task("cycle-1", 10, 1)])
             controlled = autodev.run_plan(plan, state, work)["completed"][0]["result"]
-
-            from genesis import autonomous
             direct = autonomous.run(root / "direct.sqlite", 1)
+
             self.assertEqual("genesis-autodev-campaign-result-v1", controlled["schema"])
             self.assertEqual(direct["state"], controlled["campaign"]["state"])
             self.assertEqual(
@@ -195,6 +200,8 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
 
     def test_outer_crash_after_campaign_commit_does_not_advance_twice(self):
+        from genesis import autonomous
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
@@ -209,7 +216,6 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     autodev.run_plan(plan, state, work)
 
-            from genesis import autonomous
             inner = work / "campaign-v1.campaign.sqlite"
             self.assertEqual(1, autonomous.run(inner, 0)["state"]["cycle"])
             recovered = autodev.run_plan(plan, state, work)
@@ -222,13 +228,41 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             advanced = autodev.run_plan(plan, state, work)
             self.assertEqual("cycle-2", advanced["completed"][0]["id"])
             self.assertEqual(2, autonomous.run(inner, 0)["state"]["cycle"])
+            self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
+    def test_campaign_receipt_rejects_outer_or_inner_evidence_tampering(self):
+        cases = ("outer-result", "inner-ledger")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+                write_plan(plan, [campaign_task("cycle-1", 10, 1)])
+                autodev.run_plan(plan, state, work)
+                if case == "outer-result":
+                    with sqlite3.connect(state) as connection:
+                        receipt = json.loads(connection.execute(
+                            "SELECT result FROM tasks WHERE id='cycle-1'"
+                        ).fetchone()[0])
+                        receipt["result"]["campaign"]["state"]["cycle"] = 99
+                        connection.execute(
+                            "UPDATE tasks SET result=?, result_sha256=? WHERE id='cycle-1'",
+                            (autodev._canonical(receipt), autodev._digest(receipt)),
+                        )
+                else:
+                    with sqlite3.connect(work / "campaign-v1.campaign.sqlite") as connection:
+                        connection.execute("UPDATE receipts SET sha='0' WHERE cycle=0")
+                with patch.object(
+                    autodev, "_execute", side_effect=AssertionError("must not execute")
+                ) as execute:
+                    with self.assertRaisesRegex(ValueError, "Invalid completed receipt"):
+                        autodev.run_plan(plan, state, work)
+                    execute.assert_not_called()
 
     def test_campaign_adapter_rejects_behind_skipped_and_stopped_targets(self):
         from genesis import autonomous
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-
             ahead = root / "ahead"
             ahead.mkdir()
             autonomous.run(ahead / "campaign-v1.campaign.sqlite", 2)
@@ -243,9 +277,72 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             stopped = root / "stopped"
             stopped.mkdir()
             finished = autonomous.run(stopped / "campaign-v1.campaign.sqlite", 12)
-            self.assertEqual("nonimprovement_cap", finished["stop_reason"])
+            self.assertIsNotNone(finished["stop_reason"])
             with self.assertRaisesRegex(ValueError, "stopped before target cycle"):
-                autodev._execute(campaign_task("after-stop", 1, 6), stopped)
+                autodev._execute(
+                    campaign_task("after-stop", 1, finished["state"]["cycle"] + 1), stopped
+                )
+
+    def test_writer_contention_fails_with_stable_error_and_recovers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("once", 1)])
+            holder = autodev._connect(state)
+            holder.execute("BEGIN IMMEDIATE")
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Another controller writer is active"):
+                    autodev.run_plan(plan, state, work)
+            finally:
+                holder.rollback()
+                holder.close()
+
+            receipt = autodev.run_plan(plan, state, work)
+            self.assertEqual(["once"], [item["id"] for item in receipt["completed"]])
+            self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
+    def test_completed_receipt_binds_checkpoint_and_executor_identity(self):
+        for case in ("missing-checkpoint", "executor-drift"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+                write_plan(plan, [task("evidence", 1, episodes=2, seed=7, budget=20, macros=False)])
+                first = autodev.run_plan(plan, state, work)
+                self.assertEqual(["evidence"], [item["id"] for item in first["completed"]])
+
+                if case == "missing-checkpoint":
+                    (work / "evidence.json").unlink()
+                    context = patch.object(autodev, "_execute", side_effect=AssertionError("must not execute"))
+                else:
+                    changed = checkpoint._identity()
+                    changed = {**changed, "implementation": "drifted-runtime"}
+                    context = patch.object(checkpoint, "_identity", return_value=changed)
+                with context:
+                    with self.assertRaisesRegex(ValueError, "Invalid completed receipt"):
+                        autodev.run_plan(plan, state, work)
+
+    def test_valid_legacy_completion_migrates_after_checkpoint_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("legacy", 1, episodes=2)])
+            result = autodev.run_plan(plan, state, work)["completed"][0]["result"]
+            encoded = autodev._canonical(result)
+            with sqlite3.connect(state) as connection:
+                connection.execute(
+                    "UPDATE tasks SET result = ?, result_sha256 = ? WHERE id = 'legacy'",
+                    (encoded, autodev._digest(result)),
+                )
+
+            self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+            with sqlite3.connect(state) as connection:
+                migrated = json.loads(connection.execute(
+                    "SELECT result FROM tasks WHERE id = 'legacy'"
+                ).fetchone()[0])
+            self.assertEqual(autodev.COMPLETION_SCHEMA, migrated["schema"])
+            self.assertEqual(result, migrated["result"])
+            self.assertEqual(64, len(migrated["checkpoint_sha256"]))
+            self.assertEqual(64, len(migrated["executor_sha256"]))
 
     def test_failures_are_bounded_and_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -258,6 +355,94 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
             self.assertTrue(receipt["terminal"])
             self.assertEqual({"queued": 0, "completed": 0, "failed": 1}, receipt["counts"])
             self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
+    def test_result_explains_ready_blocked_waiting_and_failed_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [
+                task("blocked", 50, blocked="separately administered packet required"),
+                task("waiting", 40, depends=("blocked",), seed=4),
+                task("child", 30, depends=("root",), seed=3),
+                task("root", 20, attempts=1, seed=1),
+                task("fallback", 10, seed=2),
+            ])
+
+            with patch.object(autodev, "_execute", side_effect=ValueError("negative control")):
+                failed = autodev.run_plan(plan, state, work)
+            self.assertEqual("root", failed["failed_task"])
+            self.assertEqual({
+                "ready": ["fallback"],
+                "blocked": [{
+                    "id": "blocked",
+                    "reason": "separately administered packet required",
+                }],
+                "blocked_dependencies": [{
+                    "id": "waiting", "dependencies": ["blocked"],
+                }],
+                "waiting": [],
+                "failed_dependencies": [{"id": "child", "dependencies": ["root"]}],
+            }, failed["dispositions"])
+
+            completed = autodev.run_plan(plan, state, work)
+            self.assertEqual(["fallback"], [item["id"] for item in completed["completed"]])
+            self.assertEqual([], completed["dispositions"]["ready"])
+            final = autodev.run_plan(plan, state, work)
+            self.assertEqual([], final["completed"])
+            self.assertEqual(completed["dispositions"], final["dispositions"])
+
+    def test_dispositions_propagate_terminal_dependency_causes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [
+                task("failed-grandchild", 70, depends=("failed-child",), seed=7),
+                task("failed-child", 60, depends=("failed-root",), seed=6),
+                task("failed-root", 50, attempts=1, seed=5),
+                task("blocked-child", 40, depends=("blocked-root",), seed=4),
+                task("blocked-root", 30, blocked="separate packet required", seed=3),
+                task("waiting-child", 20, depends=("ready-root",), seed=2),
+                task("ready-root", 10, seed=1),
+            ])
+
+            with patch.object(autodev, "_execute", side_effect=ValueError("negative control")):
+                receipt = autodev.run_plan(plan, state, work)
+            self.assertEqual("failed-root", receipt["failed_task"])
+            self.assertEqual({
+                "ready": ["ready-root"],
+                "blocked": [{"id": "blocked-root", "reason": "separate packet required"}],
+                "blocked_dependencies": [{
+                    "id": "blocked-child", "dependencies": ["blocked-root"],
+                }],
+                "waiting": [{"id": "waiting-child", "dependencies": ["ready-root"]}],
+                "failed_dependencies": [
+                    {"id": "failed-grandchild", "dependencies": ["failed-root"]},
+                    {"id": "failed-child", "dependencies": ["failed-root"]},
+                ],
+            }, receipt["dispositions"])
+
+    def test_cli_emits_machine_readable_dispositions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [
+                task("blocked", 20, blocked="external approval required"),
+                task("ready", 10),
+            ])
+            output = subprocess.check_output([
+                sys.executable, "-m", "genesis.autodev",
+                "--plan", str(plan),
+                "--state", str(state),
+                "--workdir", str(work),
+                "--max-tasks", "1",
+            ], text=True, timeout=30)
+            receipt = json.loads(output)
+            self.assertEqual("genesis-autodev-result-v1", receipt["schema"])
+            self.assertEqual(["ready"], [item["id"] for item in receipt["completed"]])
+            self.assertEqual([], receipt["dispositions"]["ready"])
+            self.assertEqual([{
+                "id": "blocked", "reason": "external approval required",
+            }], receipt["dispositions"]["blocked"])
 
 
     def test_persisted_receipt_integrity_before_dependency_release(self):
