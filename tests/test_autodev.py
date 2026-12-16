@@ -458,6 +458,35 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                 self.assertFalse(state.exists())
                 self.assertFalse(work.exists())
 
+    def test_snapshot_replay_detects_checkpoint_replacement_without_training(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            spec = task("snapshot", 1, episodes=2)
+            write_plan(plan, [spec])
+            result = autodev.run_plan(plan, state, work)["completed"][0]["result"]
+            path = work / "snapshot.json"
+            original_bytes = path.read_bytes()
+            original_replay = checkpoint.run_checkpointed
+            replayed = []
+
+            def replaced(snapshot, *args, **kwargs):
+                self.assertNotEqual(path, snapshot)
+                self.assertEqual(original_bytes, snapshot.read_bytes())
+                replayed.append(snapshot)
+                path.write_bytes(b"replacement")
+                return original_replay(snapshot, *args, **kwargs)
+
+            with patch.object(checkpoint, "run_checkpointed", side_effect=replaced):
+                with patch.object(checkpoint, "synthesize", side_effect=AssertionError("unexpected training")):
+                    with self.assertRaisesRegex(ValueError, "Invalid completed checkpoint"):
+                        autodev._checkpoint_evidence(spec, work, result)
+            self.assertEqual(1, len(replayed))
+            self.assertFalse(replayed[0].exists())
+            self.assertEqual(b"replacement", path.read_bytes())
+            path.write_bytes(original_bytes)
+            self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
+
 
 if __name__ == "__main__":
     unittest.main()
