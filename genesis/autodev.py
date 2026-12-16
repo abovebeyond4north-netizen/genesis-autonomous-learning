@@ -83,8 +83,9 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
         if raw["operation"] != "checkpoint_training":
             raise ValueError("Operation is not allowlisted")
         depends = raw["depends_on"]
-        if (not isinstance(depends, list) or len(depends) != len(set(depends))
+        if (not isinstance(depends, list)
                 or any(not isinstance(item, str) or not TASK_ID.fullmatch(item) for item in depends)
+                or len(depends) != len(set(depends))
                 or task_id in depends):
             raise ValueError("Invalid task dependencies")
         blocked = raw["blocked_reason"]
@@ -254,11 +255,25 @@ def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
     }
 
 
+def _verify_result_parity(task: dict, result: dict, workdir: Path) -> None:
+    """Reconstruct the public summary from the completed checkpoint, without training."""
+    config = task["config"]
+    reconstructed = checkpoint_module.run_checkpointed(
+        workdir / f"{task['id']}.json",
+        config["episodes"], config["seed"], config["budget"],
+        resume=True, use_macros=config["use_macros"],
+    )
+    if _canonical(result) != _canonical(reconstructed):
+        raise ValueError("Completed result does not match checkpoint summary")
+
+
 def _completion_receipt(task: dict, result: dict, workdir: Path) -> dict:
+    evidence = _checkpoint_evidence(task, workdir)
+    _verify_result_parity(task, result, workdir)
     return {
         "schema": COMPLETION_SCHEMA,
         "result": result,
-        **_checkpoint_evidence(task, workdir),
+        **evidence,
     }
 
 
@@ -288,10 +303,12 @@ def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
                             or stored["checkpoint_sha256"] != evidence["checkpoint_sha256"]
                             or stored["executor_sha256"] != evidence["executor_sha256"]):
                         raise ValueError("Completion binding mismatch")
+                    _verify_result_parity(spec, stored["result"], workdir)
                 else:
                     # Version-1 stored the raw result. Upgrade it only after the
                     # associated checkpoint validates against the current task
                     # and executor identity.
+                    _verify_result_parity(spec, stored, workdir)
                     receipt = {"schema": COMPLETION_SCHEMA, "result": stored, **evidence}
                     connection.execute(
                         "UPDATE tasks SET result = ?, result_sha256 = ? WHERE id = ?",

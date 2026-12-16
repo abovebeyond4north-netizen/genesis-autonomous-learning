@@ -396,6 +396,68 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                 self.assertEqual("child", autodev.run_plan(plan, state, work)["completed"][0]["id"])
                 self.assertEqual([], autodev.run_plan(plan, state, work)["completed"])
 
+    def test_rehashed_wrong_result_rejected_before_dependency_release(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+                write_plan(plan, [task("root", 10, episodes=2), task("child", 20, depends=("root",))])
+                first = autodev.run_plan(plan, state, work)
+                self.assertEqual("root", first["completed"][0]["id"])
+                original_bytes = (work / "root.json").read_bytes()
+                with sqlite3.connect(state) as connection:
+                    original = connection.execute(
+                        "SELECT result, result_sha256 FROM tasks WHERE id='root'"
+                    ).fetchone()
+                    receipt = json.loads(original[0])
+                    if legacy:
+                        receipt = receipt["result"]
+                    result = receipt if legacy else receipt["result"]
+                    result["skills"] += 1
+                    connection.execute(
+                        "UPDATE tasks SET result=?, result_sha256=? WHERE id='root'",
+                        (autodev._canonical(receipt), autodev._digest(receipt)),
+                    )
+                with patch.object(autodev, "_execute", side_effect=AssertionError("must not execute")) as execute:
+                    with self.assertRaisesRegex(ValueError, "Invalid completed receipt"):
+                        autodev.run_plan(plan, state, work)
+                    execute.assert_not_called()
+                self.assertEqual(original_bytes, (work / "root.json").read_bytes())
+                self.assertFalse((work / "child.json").exists())
+                with sqlite3.connect(state) as connection:
+                    connection.execute("UPDATE tasks SET result=?, result_sha256=? WHERE id='root'", original)
+                self.assertEqual("child", autodev.run_plan(plan, state, work)["completed"][0]["id"])
+
+    def test_wrong_executor_result_cannot_complete_task(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+            write_plan(plan, [task("wrong", 1, episodes=2, attempts=1)])
+            original = autodev._execute
+
+            def wrong_result(spec, workdir):
+                result = original(spec, workdir)
+                return {**result, "skills": result["skills"] + 1}
+
+            with patch.object(autodev, "_execute", side_effect=wrong_result):
+                receipt = autodev.run_plan(plan, state, work)
+            self.assertEqual("wrong", receipt["failed_task"])
+            self.assertEqual(0, receipt["counts"]["completed"])
+            self.assertTrue(receipt["terminal"])
+
+    def test_unhashable_dependencies_rejected_before_state_creation(self):
+        for invalid in ([[]], [{}]):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, state, work = root / "plan.json", root / "state.sqlite", root / "work"
+                item = task("bad", 1)
+                item["depends_on"] = invalid
+                write_plan(plan, [item])
+                with self.assertRaisesRegex(ValueError, "Invalid task dependencies"):
+                    autodev.run_plan(plan, state, work)
+                self.assertFalse(state.exists())
+                self.assertFalse(work.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
