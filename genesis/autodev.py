@@ -52,7 +52,8 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
     path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise ValueError("Expected a real plan file")
-    data = path.read_bytes()
+    with path.open("rb") as plan_file:
+        data = plan_file.read(MAX_PLAN_BYTES + 1)
     if len(data) > MAX_PLAN_BYTES:
         raise ValueError("Plan exceeds size limit")
     try:
