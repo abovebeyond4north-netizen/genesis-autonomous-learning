@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 from genesis import autodev, checkpoint
 from genesis.checkpoint import run_checkpointed
@@ -175,6 +175,18 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                     autodev.run_plan(plan, state, work)
                 self.assertFalse(state.exists())
                 self.assertFalse(work.exists())
+
+    def test_plan_read_is_bounded_before_size_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan = Path(directory) / "plan.json"
+            plan.touch()
+            opened = mock_open(read_data=b"x" * (autodev.MAX_PLAN_BYTES + 1))
+            with patch.object(Path, "open", opened):
+                with self.assertRaisesRegex(ValueError, "Plan exceeds size limit"):
+                    autodev._read_plan(plan)
+
+            opened.assert_called_once_with("rb")
+            opened().read.assert_called_once_with(autodev.MAX_PLAN_BYTES + 1)
 
     def test_writer_contention_fails_with_stable_error_and_recovers(self):
         with tempfile.TemporaryDirectory() as directory:
