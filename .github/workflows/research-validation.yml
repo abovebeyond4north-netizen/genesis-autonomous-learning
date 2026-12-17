@@ -41,6 +41,12 @@ jobs:
               f.write(json.dumps(result, indent=2))
               f.write("\n```\n")
           PY
+      - name: Bind artifact to this workflow run
+        env:
+          GENESIS_CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python -m genesis.run_manifest write --manifest results/scheduled/run_manifest.json
+          python -m genesis.run_manifest verify --manifest results/scheduled/run_manifest.json
       - name: Preserve scheduled receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
