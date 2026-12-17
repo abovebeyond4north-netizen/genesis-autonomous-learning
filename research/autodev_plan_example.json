@@ -1,0 +1,47 @@
+{
+  "schema": "genesis-autodev-plan-v1",
+  "tasks": [
+    {
+      "id": "baseline-retention",
+      "priority": 100,
+      "operation": "checkpoint_training",
+      "depends_on": [],
+      "blocked_reason": null,
+      "max_attempts": 2,
+      "config": {
+        "episodes": 20,
+        "seed": 42,
+        "budget": 120,
+        "use_macros": true
+      }
+    },
+    {
+      "id": "no-memory-negative-control",
+      "priority": 90,
+      "operation": "checkpoint_training",
+      "depends_on": ["baseline-retention"],
+      "blocked_reason": null,
+      "max_attempts": 2,
+      "config": {
+        "episodes": 20,
+        "seed": 42,
+        "budget": 120,
+        "use_macros": false
+      }
+    },
+    {
+      "id": "independent-evaluation",
+      "priority": 1000,
+      "operation": "checkpoint_training",
+      "depends_on": [],
+      "blocked_reason": "Separately administered task packet and operator are not available",
+      "max_attempts": 1,
+      "config": {
+        "episodes": 20,
+        "seed": 100,
+        "budget": 120,
+        "use_macros": true
+      }
+    }
+  ]
+}
