@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import tempfile
 
 from . import checkpoint as checkpoint_module
 from .checkpoint import MAX_EPISODES, run_checkpointed
@@ -42,6 +43,15 @@ def _digest(value) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate plan key: {key}")
+        result[key] = value
+    return result
+
+
 def _read_plan(path: Path) -> tuple[list[dict], str]:
     path = Path(path)
     if path.is_symlink() or not path.is_file():
@@ -50,7 +60,7 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
     if len(data) > MAX_PLAN_BYTES:
         raise ValueError("Plan exceeds size limit")
     try:
-        plan = json.loads(data)
+        plan = json.loads(data, object_pairs_hook=_unique_object)
     except (json.JSONDecodeError, UnicodeError, RecursionError) as exc:
         raise ValueError("Malformed plan") from exc
     if not isinstance(plan, dict) or set(plan) != {"schema", "tasks"}:
@@ -79,8 +89,9 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
         if operation not in OPERATIONS:
             raise ValueError("Operation is not allowlisted")
         depends = raw["depends_on"]
-        if (not isinstance(depends, list) or len(depends) != len(set(depends))
+        if (not isinstance(depends, list)
                 or any(not isinstance(item, str) or not TASK_ID.fullmatch(item) for item in depends)
+                or len(depends) != len(set(depends))
                 or task_id in depends):
             raise ValueError("Invalid task dependencies")
         blocked = raw["blocked_reason"]
@@ -244,8 +255,8 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str,
         raise
 
 
-def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
-    """Bind a completed result to its real checkpoint and current executor."""
+def _checkpoint_evidence(task: dict, workdir: Path, result: dict) -> dict[str, str]:
+    """Bind a reconstructed result to one captured checkpoint and executor."""
     task_id = task["id"]
     path = workdir / f"{task_id}.json"
     try:
@@ -255,11 +266,7 @@ def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
             data = checkpoint_file.read(checkpoint_module.MAX_BYTES + 1)
         if len(data) > checkpoint_module.MAX_BYTES:
             raise ValueError("Checkpoint exceeds size limit")
-        envelope = json.loads(data)
-        if (not isinstance(envelope, dict)
-                or set(envelope) != {"payload", "sha256"}
-                or _digest(envelope["payload"]) != envelope["sha256"]):
-            raise ValueError("Checkpoint checksum mismatch")
+        envelope = checkpoint_module._decode_envelope(data)
         payload = envelope["payload"]
         identity = checkpoint_module._identity()
         config = task["config"]
@@ -276,6 +283,23 @@ def _checkpoint_evidence(task: dict, workdir: Path) -> dict[str, str]:
                 or len(payload["events"]) != config["episodes"]):
             raise ValueError("Checkpoint evidence mismatch")
         checkpoint_sha256 = hashlib.sha256(data).hexdigest()
+        # Replay only the captured bytes; the original file is never resumed
+        # by verification. The completed event count was checked above.
+        with tempfile.TemporaryDirectory(prefix="genesis-verify-") as directory:
+            snapshot = Path(directory) / "checkpoint.json"
+            snapshot.write_bytes(data)
+            reconstructed = checkpoint_module.run_checkpointed(
+                snapshot, config["episodes"], config["seed"], config["budget"],
+                resume=True, use_macros=config["use_macros"],
+            )
+            if _canonical(result) != _canonical(reconstructed):
+                raise ValueError("Completed result does not match checkpoint summary")
+        # Fail closed if a competing writer replaced the file during replay.
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Checkpoint changed during verification")
+        with path.open("rb") as checkpoint_file:
+            if checkpoint_file.read(checkpoint_module.MAX_BYTES + 1) != data:
+                raise ValueError("Checkpoint changed during verification")
     except (OSError, TypeError, KeyError, ValueError, UnicodeError, RecursionError) as exc:
         raise ValueError(f"Invalid completed checkpoint: {task_id}") from exc
     return {
@@ -330,10 +354,11 @@ def _completion_receipt(task: dict, result: dict, workdir: Path) -> dict:
             "result": result,
             **_campaign_evidence(task, result, workdir),
         }
+    evidence = _checkpoint_evidence(task, workdir, result)
     return {
         "schema": COMPLETION_SCHEMA,
         "result": result,
-        **_checkpoint_evidence(task, workdir),
+        **evidence,
     }
 
 
@@ -366,18 +391,19 @@ def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
                             or stored["executor_sha256"] != evidence["executor_sha256"]):
                         raise ValueError("Campaign completion binding mismatch")
                 elif stored.get("schema") == COMPLETION_SCHEMA:
-                    evidence = _checkpoint_evidence(spec, workdir)
                     if (set(stored) != {
                             "schema", "result", "checkpoint_sha256", "executor_sha256"
-                        } or not isinstance(stored["result"], dict)
-                            or stored["checkpoint_sha256"] != evidence["checkpoint_sha256"]
+                        } or not isinstance(stored["result"], dict)):
+                        raise ValueError("Invalid completion schema")
+                    evidence = _checkpoint_evidence(spec, workdir, stored["result"])
+                    if (stored["checkpoint_sha256"] != evidence["checkpoint_sha256"]
                             or stored["executor_sha256"] != evidence["executor_sha256"]):
                         raise ValueError("Completion binding mismatch")
                 else:
                     # Version-1 stored the raw result. Upgrade it only after the
                     # associated checkpoint validates against the current task
                     # and executor identity.
-                    evidence = _checkpoint_evidence(spec, workdir)
+                    evidence = _checkpoint_evidence(spec, workdir, stored)
                     receipt = {"schema": COMPLETION_SCHEMA, "result": stored, **evidence}
                     connection.execute(
                         "UPDATE tasks SET result = ?, result_sha256 = ? WHERE id = ?",

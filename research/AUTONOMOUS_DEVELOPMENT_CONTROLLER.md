@@ -35,6 +35,14 @@ Completed ledger receipts bind the public result to the checkpoint bytes and the
 current checkpoint executor identity. A valid legacy result is upgraded only
 after its checkpoint schema, checksum, configuration, completed episode count,
 and identity validate; missing, changed, or incompatible evidence fails closed.
+New and persisted receipts (including legacy records) must additionally match a
+summary reconstructed from the completed checkpoint via the existing resume
+path. This validates event structure and reconstructed learning state without
+additional training episodes. The replay uses a private temporary copy of the
+exact bytes already hashed and validates that the original bytes are unchanged
+afterward; it never resumes the live checkpoint. The single-writer contract
+still applies. It does not establish independent benchmark truth
+or defend against coordinated malicious rewriting of both checkpoint and ledger.
 Contention during ledger setup, plan synchronization, or task selection fails
 with the same stable controller error; releasing the writer permits an ordinary
 retry without duplicated task execution.
