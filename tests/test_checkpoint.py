@@ -10,6 +10,73 @@ from genesis.trainer import run_training
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_checkpoint_replacement_after_precheck_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            authorized = root / "authorized.json"
+            alternate = root / "alternate.json"
+            checkpoint.run_checkpointed(authorized, 2, 7, 20, use_macros=False)
+            checkpoint.run_checkpointed(alternate, 1, 7, 20, use_macros=False)
+            original_open = Path.open
+            replaced = False
+
+            def replacing_open(path, *args, **kwargs):
+                nonlocal replaced
+                if Path(path) == authorized and not replaced:
+                    replaced = True
+                    authorized.unlink()
+                    alternate.replace(authorized)
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(Path, "open", replacing_open):
+                with self.assertRaisesRegex(ValueError, "Checkpoint file changed before read"):
+                    checkpoint.run_checkpointed(
+                        authorized, 1, 7, 20, resume=True, use_macros=False,
+                    )
+
+    def test_checkpoint_replacement_during_read_is_rejected(self):
+        class ReplacingFile:
+            def __init__(self, wrapped, authorized, alternate):
+                self.wrapped = wrapped
+                self.authorized = authorized
+                self.alternate = alternate
+
+            def __enter__(self):
+                self.wrapped.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.wrapped.__exit__(*args)
+
+            def fileno(self):
+                return self.wrapped.fileno()
+
+            def read(self, size):
+                data = self.wrapped.read(size)
+                self.authorized.unlink()
+                self.alternate.replace(self.authorized)
+                return data
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            authorized = root / "authorized.json"
+            alternate = root / "alternate.json"
+            checkpoint.run_checkpointed(authorized, 2, 7, 20, use_macros=False)
+            checkpoint.run_checkpointed(alternate, 1, 7, 20, use_macros=False)
+            original_open = Path.open
+
+            def replacing_open(path, *args, **kwargs):
+                opened = original_open(path, *args, **kwargs)
+                if Path(path) == authorized:
+                    return ReplacingFile(opened, authorized, alternate)
+                return opened
+
+            with patch.object(Path, "open", replacing_open):
+                with self.assertRaisesRegex(ValueError, "Checkpoint file changed during read"):
+                    checkpoint.run_checkpointed(
+                        authorized, 2, 7, 20, resume=True, use_macros=False,
+                    )
+
     def test_exact_resume_across_seeds_and_ablations(self):
         with tempfile.TemporaryDirectory() as d:
             for seed in (0, 42, 100):
