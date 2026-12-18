@@ -9,9 +9,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import tempfile
 
 from . import checkpoint as checkpoint_module
@@ -52,8 +54,20 @@ def _read_plan(path: Path) -> tuple[list[dict], str]:
     path = Path(path)
     if path.is_symlink() or not path.is_file():
         raise ValueError("Expected a real plan file")
-    with path.open("rb") as plan_file:
-        data = plan_file.read(MAX_PLAN_BYTES + 1)
+    try:
+        before = path.stat(follow_symlinks=False)
+        with path.open("rb") as plan_file:
+            opened = os.fstat(plan_file.fileno())
+            if (not stat.S_ISREG(opened.st_mode)
+                    or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+                raise ValueError("Plan file changed before read")
+            data = plan_file.read(MAX_PLAN_BYTES + 1)
+            after = path.stat(follow_symlinks=False)
+            if (not stat.S_ISREG(after.st_mode)
+                    or (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino)):
+                raise ValueError("Plan file changed during read")
+    except OSError as exc:
+        raise ValueError("Expected a stable plan file") from exc
     if len(data) > MAX_PLAN_BYTES:
         raise ValueError("Plan exceeds size limit")
     try:
