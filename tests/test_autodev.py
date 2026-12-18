@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import mock_open, patch
+from unittest.mock import patch
 
 from genesis import autodev, checkpoint
 from genesis.checkpoint import run_checkpointed
@@ -177,16 +177,63 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                 self.assertFalse(work.exists())
 
     def test_plan_read_is_bounded_before_size_validation(self):
+        class TrackingFile:
+            def __init__(self, wrapped):
+                self.wrapped = wrapped
+                self.read_size = None
+
+            def __enter__(self):
+                self.wrapped.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.wrapped.__exit__(*args)
+
+            def fileno(self):
+                return self.wrapped.fileno()
+
+            def read(self, size):
+                self.read_size = size
+                return self.wrapped.read(size)
+
         with tempfile.TemporaryDirectory() as directory:
             plan = Path(directory) / "plan.json"
-            plan.touch()
-            opened = mock_open(read_data=b"x" * (autodev.MAX_PLAN_BYTES + 1))
-            with patch.object(Path, "open", opened):
+            plan.write_bytes(b"x" * (autodev.MAX_PLAN_BYTES + 1))
+            original_open = Path.open
+            tracked = None
+
+            def tracking_open(path, *args, **kwargs):
+                nonlocal tracked
+                tracked = TrackingFile(original_open(path, *args, **kwargs))
+                return tracked
+
+            with patch.object(Path, "open", tracking_open):
                 with self.assertRaisesRegex(ValueError, "Plan exceeds size limit"):
                     autodev._read_plan(plan)
 
-            opened.assert_called_once_with("rb")
-            opened().read.assert_called_once_with(autodev.MAX_PLAN_BYTES + 1)
+            self.assertEqual(autodev.MAX_PLAN_BYTES + 1, tracked.read_size)
+
+    def test_plan_replacement_after_precheck_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan.json"
+            alternate = root / "alternate.json"
+            write_plan(plan, [task("authorized", 1)])
+            write_plan(alternate, [task("substituted", 1)])
+            original_open = Path.open
+            replaced = False
+
+            def replacing_open(path, *args, **kwargs):
+                nonlocal replaced
+                if Path(path) == plan and not replaced:
+                    replaced = True
+                    plan.unlink()
+                    plan.symlink_to(alternate)
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(Path, "open", replacing_open):
+                with self.assertRaisesRegex(ValueError, "Plan file changed before read"):
+                    autodev._read_plan(plan)
 
     def test_writer_contention_fails_with_stable_error_and_recovers(self):
         with tempfile.TemporaryDirectory() as directory:
