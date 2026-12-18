@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import random
+import stat
 import sys
 import tempfile
 
@@ -77,8 +78,20 @@ def _write(path, payload):
 def _read(path):
     if path.is_symlink() or not path.is_file():
         raise ValueError("Expected a real checkpoint file")
-    with path.open("rb") as f:
-        data = f.read(MAX_BYTES + 1)
+    try:
+        before = path.stat(follow_symlinks=False)
+        with path.open("rb") as f:
+            opened = os.fstat(f.fileno())
+            if (not stat.S_ISREG(opened.st_mode)
+                    or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+                raise ValueError("Checkpoint file changed before read")
+            data = f.read(MAX_BYTES + 1)
+            after = path.stat(follow_symlinks=False)
+            if (not stat.S_ISREG(after.st_mode)
+                    or (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino)):
+                raise ValueError("Checkpoint file changed during read")
+    except OSError as exc:
+        raise ValueError("Expected a stable checkpoint file") from exc
     if len(data) > MAX_BYTES:
         raise ValueError("Checkpoint exceeds size limit")
     try:
