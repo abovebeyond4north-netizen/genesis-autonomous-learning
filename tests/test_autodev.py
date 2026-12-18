@@ -228,11 +228,52 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                 if Path(path) == plan and not replaced:
                     replaced = True
                     plan.unlink()
-                    plan.symlink_to(alternate)
+                    alternate.replace(plan)
                 return original_open(path, *args, **kwargs)
 
             with patch.object(Path, "open", replacing_open):
                 with self.assertRaisesRegex(ValueError, "Plan file changed before read"):
+                    autodev._read_plan(plan)
+
+    def test_plan_replacement_during_read_is_rejected(self):
+        class ReplacingFile:
+            def __init__(self, wrapped, plan, alternate):
+                self.wrapped = wrapped
+                self.plan = plan
+                self.alternate = alternate
+
+            def __enter__(self):
+                self.wrapped.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.wrapped.__exit__(*args)
+
+            def fileno(self):
+                return self.wrapped.fileno()
+
+            def read(self, size):
+                data = self.wrapped.read(size)
+                self.plan.unlink()
+                self.alternate.replace(self.plan)
+                return data
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan.json"
+            alternate = root / "alternate.json"
+            write_plan(plan, [task("authorized", 1)])
+            write_plan(alternate, [task("substituted", 1)])
+            original_open = Path.open
+
+            def replacing_open(path, *args, **kwargs):
+                opened = original_open(path, *args, **kwargs)
+                if Path(path) == plan:
+                    return ReplacingFile(opened, plan, alternate)
+                return opened
+
+            with patch.object(Path, "open", replacing_open):
+                with self.assertRaisesRegex(ValueError, "Plan file changed during read"):
                     autodev._read_plan(plan)
 
     def test_writer_contention_fails_with_stable_error_and_recovers(self):
