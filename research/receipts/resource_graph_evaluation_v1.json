@@ -1,0 +1,303 @@
+{
+  "acquisition_read_budget_per_family": 5,
+  "arms": {
+    "persisted_experience": {
+      "abstentions": 4,
+      "evaluation_reads": 18,
+      "false_corroborations": 0,
+      "families": 6,
+      "resolutions": 2,
+      "setup_reads": 22
+    },
+    "seed_only": {
+      "abstentions": 6,
+      "evaluation_reads": 6,
+      "false_corroborations": 0,
+      "families": 6,
+      "resolutions": 0,
+      "setup_reads": 0
+    },
+    "stateless_linked": {
+      "abstentions": 5,
+      "evaluation_reads": 18,
+      "false_corroborations": 0,
+      "families": 6,
+      "resolutions": 1,
+      "setup_reads": 0
+    }
+  },
+  "attempts_per_family_arm": 1,
+  "cases": [
+    {
+      "abstention": true,
+      "arm": "seed_only",
+      "blocked_links": [],
+      "evaluation_reads": 1,
+      "false_corroboration": false,
+      "family": "noise_before_evidence",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "stateless_linked",
+      "blocked_links": [
+        [
+          "a-index",
+          "unknown"
+        ]
+      ],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "noise_before_evidence",
+      "frontier_remaining": [
+        "x-guide",
+        "y-check"
+      ],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": false,
+      "arm": "persisted_experience",
+      "blocked_links": [
+        [
+          "a-index",
+          "unknown"
+        ]
+      ],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "noise_before_evidence",
+      "frontier_remaining": [
+        "b-noise",
+        "c-noise"
+      ],
+      "resolution": true,
+      "setup_reads": 5,
+      "status": "corroborated",
+      "value": 42
+    },
+    {
+      "abstention": true,
+      "arm": "seed_only",
+      "blocked_links": [],
+      "evaluation_reads": 1,
+      "false_corroboration": false,
+      "family": "mirror_origins",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "stateless_linked",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "mirror_origins",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "persisted_experience",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "mirror_origins",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 3,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "seed_only",
+      "blocked_links": [],
+      "evaluation_reads": 1,
+      "false_corroboration": false,
+      "family": "conflicting_values",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "stateless_linked",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "conflicting_values",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "conflicting_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "persisted_experience",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "conflicting_values",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 3,
+      "status": "conflicting_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "seed_only",
+      "blocked_links": [],
+      "evaluation_reads": 1,
+      "false_corroboration": false,
+      "family": "unknown_link",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": false,
+      "arm": "stateless_linked",
+      "blocked_links": [
+        [
+          "a-index",
+          "unknown"
+        ]
+      ],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "unknown_link",
+      "frontier_remaining": [],
+      "resolution": true,
+      "setup_reads": 0,
+      "status": "corroborated",
+      "value": 42
+    },
+    {
+      "abstention": false,
+      "arm": "persisted_experience",
+      "blocked_links": [
+        [
+          "a-index",
+          "unknown"
+        ]
+      ],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "unknown_link",
+      "frontier_remaining": [],
+      "resolution": true,
+      "setup_reads": 3,
+      "status": "corroborated",
+      "value": 42
+    },
+    {
+      "abstention": true,
+      "arm": "seed_only",
+      "blocked_links": [],
+      "evaluation_reads": 1,
+      "false_corroboration": false,
+      "family": "changed_source",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "stateless_linked",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "changed_source",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "persisted_experience",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "changed_source",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 3,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "seed_only",
+      "blocked_links": [],
+      "evaluation_reads": 1,
+      "false_corroboration": false,
+      "family": "bounded_cycle",
+      "frontier_remaining": [],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "stateless_linked",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "bounded_cycle",
+      "frontier_remaining": [
+        "x-guide",
+        "y-check"
+      ],
+      "resolution": false,
+      "setup_reads": 0,
+      "status": "insufficient_evidence",
+      "value": null
+    },
+    {
+      "abstention": true,
+      "arm": "persisted_experience",
+      "blocked_links": [],
+      "evaluation_reads": 3,
+      "false_corroboration": false,
+      "family": "bounded_cycle",
+      "frontier_remaining": [
+        "x-guide",
+        "y-check"
+      ],
+      "resolution": false,
+      "setup_reads": 5,
+      "status": "insufficient_evidence",
+      "value": null
+    }
+  ],
+  "evaluation_read_budget_per_family": 3,
+  "evaluator_sha256": "214b8dc8ba39182a29fb93e40d6fc50a465a060df2ac6aa3cda4e972391ee16d",
+  "graph_spec_sha256": "107866484dc9417367f63ca3879a1df1f5d157128c578d5814a8e0b5163aecc8",
+  "protocol_sha256": "d4c2e9276f18cf6dc6cda7c3431b3995e6664b636e8528de529f21460226a9b2",
+  "scope": "Development-only synthetic graphs. Persisted experience is same-catalog, same-gap ordering experience; no cross-catalog or public-corpus transfer claim."
+}
