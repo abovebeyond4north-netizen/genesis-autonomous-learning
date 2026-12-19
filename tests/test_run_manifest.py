@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from genesis.run_manifest import verify_manifest, write_manifest
+from genesis.run_manifest import MAX_MANIFEST_BYTES, verify_manifest, write_manifest
 
 
 ENV = {
@@ -23,6 +23,13 @@ ENV = {
 
 
 class RunManifestTests(unittest.TestCase):
+    def test_verify_rejects_oversized_manifest(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "run_manifest.json"
+            path.write_bytes(b" " * (MAX_MANIFEST_BYTES + 1))
+            with self.assertRaisesRegex(ValueError, "Manifest exceeds size limit"):
+                verify_manifest(path, ENV)
+
     def test_verify_rejects_symlinked_manifest(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
