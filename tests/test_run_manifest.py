@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -22,6 +23,79 @@ ENV = {
 
 
 class RunManifestTests(unittest.TestCase):
+    def test_verify_rejects_symlinked_manifest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / "outside.json"
+            requested = root / "run_manifest.json"
+            write_manifest(outside, ENV)
+            requested.symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "Expected a real manifest file"):
+                verify_manifest(requested, ENV)
+
+    def test_verify_rejects_replacement_before_read(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            requested = root / "run_manifest.json"
+            replacement = root / "replacement.json"
+            write_manifest(requested, ENV)
+            write_manifest(replacement, ENV)
+            original_open = Path.open
+            replaced = False
+
+            def replacing_open(path, *args, **kwargs):
+                nonlocal replaced
+                if Path(path) == requested and not replaced:
+                    replaced = True
+                    requested.unlink()
+                    replacement.replace(requested)
+                return original_open(path, *args, **kwargs)
+
+            with patch.object(Path, "open", replacing_open):
+                with self.assertRaisesRegex(ValueError, "Manifest file changed before read"):
+                    verify_manifest(requested, ENV)
+
+    def test_verify_rejects_replacement_during_read(self):
+        class ReplacingFile:
+            def __init__(self, wrapped, requested, replacement):
+                self.wrapped = wrapped
+                self.requested = requested
+                self.replacement = replacement
+
+            def __enter__(self):
+                self.wrapped.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.wrapped.__exit__(*args)
+
+            def fileno(self):
+                return self.wrapped.fileno()
+
+            def read(self, size):
+                data = self.wrapped.read(size)
+                self.requested.unlink()
+                self.replacement.replace(self.requested)
+                return data
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            requested = root / "run_manifest.json"
+            replacement = root / "replacement.json"
+            write_manifest(requested, ENV)
+            write_manifest(replacement, ENV)
+            original_open = Path.open
+
+            def replacing_open(path, *args, **kwargs):
+                opened = original_open(path, *args, **kwargs)
+                if Path(path) == requested:
+                    return ReplacingFile(opened, requested, replacement)
+                return opened
+
+            with patch.object(Path, "open", replacing_open):
+                with self.assertRaisesRegex(ValueError, "Manifest file changed during read"):
+                    verify_manifest(requested, ENV)
+
     def test_round_trip_and_no_clobber(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "run_manifest.json"
