@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 
 
 ENV_FIELDS = {
@@ -18,6 +19,7 @@ ENV_FIELDS = {
     "event": "GITHUB_EVENT_NAME",
     "ref": "GITHUB_REF",
 }
+MAX_MANIFEST_BYTES = 16_384
 
 
 def _expected(environ):
@@ -58,12 +60,40 @@ def _unique_object(pairs):
     return result
 
 
+def _read_manifest(path):
+    target = Path(path)
+    if target.is_symlink() or not target.is_file():
+        raise ValueError("Expected a real manifest file")
+    try:
+        before = target.stat(follow_symlinks=False)
+        with target.open("rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(opened.st_mode)
+                    or (opened.st_dev, opened.st_ino)
+                    != (before.st_dev, before.st_ino)):
+                raise ValueError("Manifest file changed before read")
+            data = handle.read(MAX_MANIFEST_BYTES + 1)
+            after = target.stat(follow_symlinks=False)
+            if (not stat.S_ISREG(after.st_mode)
+                    or (after.st_dev, after.st_ino)
+                    != (opened.st_dev, opened.st_ino)):
+                raise ValueError("Manifest file changed during read")
+    except OSError as exc:
+        raise ValueError("Unreadable manifest") from exc
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValueError("Manifest exceeds size limit")
+    try:
+        return data.decode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError("Unreadable manifest") from exc
+
+
 def verify_manifest(path, environ):
     expected = _expected(environ)
     try:
-        actual = json.loads(Path(path).read_text(encoding="utf-8"),
+        actual = json.loads(_read_manifest(path),
                             object_pairs_hook=_unique_object)
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except json.JSONDecodeError as exc:
         raise ValueError("Unreadable manifest") from exc
     if not isinstance(actual, dict):
         raise ValueError("Manifest must be a JSON object")
