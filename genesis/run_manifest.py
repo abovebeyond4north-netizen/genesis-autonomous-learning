@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,9 @@ ENV_FIELDS = {
     "ref": "GITHUB_REF",
 }
 MAX_MANIFEST_BYTES = 16_384
+MAX_PAYLOAD_FILES = 128
+MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
+MANIFEST_SCHEMA = "genesis-run-manifest-v2"
 
 
 def _expected(environ):
@@ -36,18 +40,91 @@ def _expected(environ):
         if not result[field].isdigit() or int(result[field]) < 1:
             raise ValueError(f"{ENV_FIELDS[field]} must be a positive integer")
         result[field] = int(result[field])
-    return {"schema": "genesis-run-manifest-v1", **result}
+    return result
+
+
+def _hash_regular_file(path):
+    try:
+        before = path.stat(follow_symlinks=False)
+        with path.open("rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if (not stat.S_ISREG(opened.st_mode)
+                    or (opened.st_dev, opened.st_ino)
+                    != (before.st_dev, before.st_ino)):
+                raise ValueError("Payload file changed before read")
+            digest = hashlib.sha256()
+            size = 0
+            while chunk := handle.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_PAYLOAD_BYTES:
+                    raise ValueError("Payload bytes exceed limit")
+                digest.update(chunk)
+            closed = os.fstat(handle.fileno())
+            after = path.stat(follow_symlinks=False)
+            identity = lambda item: (
+                item.st_dev,
+                item.st_ino,
+                item.st_size,
+                item.st_mtime_ns,
+                item.st_ctime_ns,
+            )
+            if (not stat.S_ISREG(after.st_mode)
+                    or identity(before) != identity(opened)
+                    or identity(opened) != identity(closed)
+                    or identity(closed) != identity(after)):
+                raise ValueError("Payload file changed during read")
+    except OSError as exc:
+        raise ValueError("Unreadable payload file") from exc
+    return {"bytes": size, "sha256": digest.hexdigest()}
+
+
+def _payload_inventory(root, manifest_path):
+    payloads = []
+    total_bytes = 0
+    for entry in sorted(root.rglob("*"),
+                        key=lambda item: item.relative_to(root).as_posix()):
+        if entry == manifest_path:
+            continue
+        relative = entry.relative_to(root).as_posix()
+        if entry.is_symlink():
+            raise ValueError(f"Payload must not be a symlink: {relative}")
+        try:
+            mode = entry.stat(follow_symlinks=False).st_mode
+        except OSError as exc:
+            raise ValueError(f"Unreadable payload path: {relative}") from exc
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"Payload must be a regular file: {relative}")
+        if len(payloads) >= MAX_PAYLOAD_FILES:
+            raise ValueError("Payload file count exceeds limit")
+        identity = _hash_regular_file(entry)
+        total_bytes += identity["bytes"]
+        if total_bytes > MAX_PAYLOAD_BYTES:
+            raise ValueError("Payload bytes exceed limit")
+        payloads.append({"path": relative, **identity})
+    return payloads
 
 
 def write_manifest(path, environ):
     target = Path(path)
     if target.exists() or target.is_symlink():
         raise FileExistsError("Use a fresh manifest path")
-    manifest = _expected(environ)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.parent.is_symlink():
+        raise ValueError("Manifest directory must not be a symlink")
+    manifest = {
+        "schema": MANIFEST_SCHEMA,
+        **_expected(environ),
+        "payloads": _payload_inventory(target.parent, target),
+    }
+    encoded = json.dumps(
+        manifest, indent=2, sort_keys=True, allow_nan=False
+    ) + "\n"
+    if len(encoded.encode("utf-8")) > MAX_MANIFEST_BYTES:
+        raise ValueError("Manifest exceeds size limit")
     with target.open("x", encoding="utf-8") as handle:
-        json.dump(manifest, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
+        handle.write(encoded)
     return manifest
 
 
@@ -89,7 +166,6 @@ def _read_manifest(path):
 
 
 def verify_manifest(path, environ):
-    expected = _expected(environ)
     try:
         actual = json.loads(_read_manifest(path),
                             object_pairs_hook=_unique_object)
@@ -97,6 +173,14 @@ def verify_manifest(path, environ):
         raise ValueError("Unreadable manifest") from exc
     if not isinstance(actual, dict):
         raise ValueError("Manifest must be a JSON object")
+    if actual.get("schema") != MANIFEST_SCHEMA:
+        raise ValueError("Unsupported manifest schema")
+    target = Path(path)
+    expected = {
+        "schema": MANIFEST_SCHEMA,
+        **_expected(environ),
+        "payloads": _payload_inventory(target.parent, target),
+    }
     mismatches = sorted(key for key in set(actual) | set(expected)
                         if key not in actual or key not in expected
                         or type(actual[key]) is not type(expected[key])
