@@ -6,7 +6,7 @@ from genesis.program import Program, PRIMITIVES
 from genesis.tasks import make_task, Challenge
 from genesis.synth import synthesize
 from genesis.curriculum import Curriculum
-from genesis.skills import SkillLibrary
+from genesis.skills import MAX_SKILL_BYTES, SkillLibrary
 from genesis.archive import BehaviorArchive
 from genesis.trainer import run_training
 from genesis.benchmark import paired_transfer, multi_seed_transfer
@@ -53,6 +53,13 @@ class GenesisTests(unittest.TestCase):
             path.write_text('[["import os", "inc"]]')
             with self.assertRaises(ValueError): SkillLibrary(path)
 
+    def test_skill_storage_rejects_oversized_input_before_json_parse(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "skills.json"
+            path.write_bytes(b" " * (MAX_SKILL_BYTES + 1) + b"[]")
+            with self.assertRaisesRegex(ValueError, "exceeds size limit"):
+                SkillLibrary(path)
+
     def test_archive_elitism(self):
         arc = BehaviorArchive()
         p = Program(("inc",))
@@ -95,3 +102,4 @@ class GenesisTests(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+
