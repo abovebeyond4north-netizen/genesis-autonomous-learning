@@ -54,4 +54,26 @@ class CrossDomainTests(unittest.TestCase):
             self.assertEqual(r['runs'], 2)
             self.assertTrue((Path(d) / 'multi_seed_summary.json').exists())
 
+    def test_reused_output_rejected_without_overwriting_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'run'
+            crossdomain_transfer(0, 2, 2, 10, out)
+            before = {path.relative_to(out): path.read_bytes()
+                      for path in out.rglob('*') if path.is_file()}
+            with self.assertRaisesRegex(ValueError, 'choose a fresh run directory'):
+                crossdomain_transfer(0, 2, 2, 10, out)
+            self.assertEqual(before, {path.relative_to(out): path.read_bytes()
+                                      for path in out.rglob('*') if path.is_file()})
+
+    def test_multiseed_preflight_prevents_partial_output_and_allows_logs(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            log = out / 'stdout.json'
+            log.write_text('preserve', encoding='utf-8')
+            (out / 'seed_2').mkdir()
+            with self.assertRaisesRegex(ValueError, 'seed_2'):
+                multi_seed_crossdomain(1, 2, 2, 2, 10, out)
+            self.assertFalse((out / 'seed_1').exists())
+            self.assertEqual(log.read_text(encoding='utf-8'), 'preserve')
+
 if __name__ == '__main__': unittest.main()
