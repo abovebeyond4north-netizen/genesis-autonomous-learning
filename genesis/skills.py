@@ -4,13 +4,19 @@ import json
 from pathlib import Path
 from .program import Program
 
+MAX_SKILL_BYTES = 65_536
+
 
 class SkillLibrary:
     def __init__(self, path: Path | None = None, limit: int = 128):
         self.path, self.limit = path, limit
         self._items: dict[str, Program] = {}
         if path is not None and path.exists():
-            data = json.loads(path.read_text(encoding="utf-8"))
+            with path.open("rb") as handle:
+                encoded = handle.read(MAX_SKILL_BYTES + 1)
+            if len(encoded) > MAX_SKILL_BYTES:
+                raise ValueError("Skill database exceeds size limit")
+            data = json.loads(encoded.decode("utf-8"))
             if not isinstance(data, list) or len(data) > limit:
                 raise ValueError("Invalid skill database")
             for item in data:
