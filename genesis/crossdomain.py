@@ -26,6 +26,20 @@ STRING_OPS = ("prefix_a", "drop_first", "suffix_b", "reverse", "rotate_left", "s
 STRING_INPUTS = tuple(''.join(p) for n in range(2, 6) for p in product('abc', repeat=n))
 
 
+def _check_output(output: Path | None, reserved: tuple[str, ...]) -> None:
+    """Reject existing experiment-owned paths before doing any work."""
+    if output is None:
+        return
+    if output.is_symlink() or (output.exists() and not output.is_dir()):
+        raise ValueError('Cross-domain output must be a real directory')
+    for name in reserved:
+        path = output / name
+        if path.exists() or path.is_symlink():
+            raise ValueError(
+                f'Cross-domain output already contains {name}; choose a fresh run directory'
+            )
+
+
 def string_transform(index: int, value: str) -> str:
     if index == 0: return 'a' + value
     if index == 1: return value[1:]
@@ -155,6 +169,7 @@ def crossdomain_transfer(seed: int = 0, train_episodes: int = 100,
                          output: Path | None = None) -> dict:
     if train_episodes < 1 or tasks_per_regime < 1 or budget < 1:
         raise ValueError('Episodes, tasks and budget must be positive')
+    _check_output(output, ('trials.jsonl', 'summary.json'))
     # The byte-domain training process never receives string-task data.
     with TemporaryDirectory() as tmp:
         training_dir = Path(tmp)
@@ -218,6 +233,11 @@ def multi_seed_crossdomain(start_seed: int = 0, runs: int = 5,
                            budget: int = 300, output: Path | None = None) -> dict:
     if not 2 <= runs <= 30:
         raise ValueError('runs must be in 2..30')
+    _check_output(
+        output,
+        ('multi_seed_summary.json',)
+        + tuple(f'seed_{start_seed + i}' for i in range(runs)),
+    )
     results = [crossdomain_transfer(start_seed + i, train_episodes, tasks_per_regime, budget,
                                     output / f'seed_{start_seed + i}' if output else None)
                for i in range(runs)]
