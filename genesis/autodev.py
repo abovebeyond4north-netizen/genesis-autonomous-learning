@@ -250,15 +250,19 @@ def _checkpoint_evidence(task: dict, workdir: Path, result: dict) -> dict[str, s
         payload = envelope["payload"]
         identity = checkpoint_module._identity()
         config = task["config"]
+        # Python equality conflates true, 1 and 1.0. Compare typed JSON
+        # on the captured envelope before replay or legacy receipt upgrade.
         if (not isinstance(payload, dict)
                 or set(payload) != {"version", "identity", "config", "rng", "events"}
                 or type(payload["version"]) is not int or payload["version"] != 1
-                or payload["identity"] != identity
-                or payload["config"] != {
+                or _canonical(payload["identity"]) != _canonical(identity)
+                or _canonical(payload["config"]) != _canonical({
                     "seed": config["seed"],
                     "budget": config["budget"],
                     "use_macros": config["use_macros"],
-                }
+                })
+                or not isinstance(payload["rng"], list) or len(payload["rng"]) != 3
+                or type(payload["rng"][0]) is not int or payload["rng"][0] != 3
                 or not isinstance(payload["events"], list)
                 or len(payload["events"]) != config["episodes"]):
             raise ValueError("Checkpoint evidence mismatch")
