@@ -7,6 +7,8 @@ from .skills import SkillLibrary
 from .synth import synthesize
 from .trainer import run_training
 
+_TRANSFER_MASK = 0xA5A5F00D
+
 
 def _check_output(output: Path | None, reserved: tuple[str, ...]) -> None:
     """Reject existing benchmark-owned paths without blocking external log capture."""
@@ -34,7 +36,7 @@ def paired_transfer(seed: int = 42, train_episodes: int = 100, eval_tasks: int =
     library_path.mkdir(parents=True, exist_ok=False)
     training = run_training(train_episodes, seed, budget, library_path, use_macros=True)
     macros = SkillLibrary(library_path / "skills.json").macros()
-    rng = random.Random(seed ^ 0xA5A5F00D)
+    rng = random.Random(seed ^ _TRANSFER_MASK)
     records = []
     for i in range(eval_tasks):
         task_seed = rng.randrange(2**63)
@@ -84,6 +86,12 @@ def multi_seed_transfer(start_seed: int = 0, runs: int = 5, train_episodes: int 
     """Independent replications with unpooled per-seed outcomes."""
     from statistics import mean, stdev
     if runs < 2 or runs > 50: raise ValueError("runs must be in 2..50")
+    # Random uses the magnitude of integer seeds. Check each role after
+    # its seed transformation, before starting even the first trial.
+    seeds = range(start_seed, start_seed + runs)
+    for role, mask in (("training", 0), ("transfer", _TRANSFER_MASK)):
+        if len({abs(seed ^ mask) for seed in seeds}) != runs:
+            raise ValueError(f"Repeated {role} seed; choose a nonnegative start seed")
     _check_output(output, ("multi_seed_summary.json",) + tuple(f"seed_{start_seed + i}" for i in range(runs)))
     trials = [paired_transfer(start_seed + i, train_episodes, eval_tasks, budget,
                               output / f"seed_{start_seed + i}" if output else None)
