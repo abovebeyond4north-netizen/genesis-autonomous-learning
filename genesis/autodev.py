@@ -462,18 +462,31 @@ def _dispositions(connection: sqlite3.Connection) -> dict[str, list]:
     return result
 
 
+def _check_plan_snapshot(connection: sqlite3.Connection, expected: dict) -> None:
+    current = {
+        row["id"]: (row["spec"], row["spec_sha256"])
+        for row in connection.execute("SELECT id, spec, spec_sha256 FROM tasks")
+    }
+    if current != expected:
+        raise ValueError("Plan changed between transactions; reload the current plan")
+
+
 def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> dict:
     """Execute up to ``max_tasks`` ready items from an immutable, append-only plan."""
     if type(max_tasks) is not int or not 1 <= max_tasks <= MAX_BATCH:
         raise ValueError("Batch size outside bounded range")
     tasks, plan_sha = _read_plan(Path(plan))
+    expected = {task["id"]: (_canonical(task), _digest(task)) for task in tasks}
     workdir = _safe_workdir(Path(workdir))
     connection = _connect(Path(state))
     completed: list[dict] = []
     try:
         _sync_plan(connection, tasks, plan_sha, workdir)
+        failed_task = None
+        terminal = False
         for _ in range(max_tasks):
             _begin_writer(connection)
+            _check_plan_snapshot(connection, expected)
             _validate_receipts(connection, workdir)
             row = _select(connection)
             if row is None:
@@ -494,16 +507,9 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
                     "UPDATE tasks SET status = ?, last_error = ? WHERE id = ?",
                     ("failed" if terminal else "queued", f"{type(exc).__name__}: {exc}"[:1000], task["id"]),
                 )
+                failed_task = task["id"]
                 connection.commit()
-                return {
-                    "schema": "genesis-autodev-result-v1",
-                    "plan_sha256": plan_sha,
-                    "completed": completed,
-                    "failed_task": task["id"],
-                    "terminal": terminal,
-                    "counts": _counts(connection),
-                    "dispositions": _dispositions(connection),
-                }
+                break
             encoded = _canonical(receipt)
             connection.execute(
                 "UPDATE tasks SET status = 'completed', result = ?, result_sha256 = ?, last_error = NULL WHERE id = ?",
@@ -511,15 +517,20 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
             )
             connection.commit()
             completed.append({"id": task["id"], "result": result, "result_sha256": _digest(result)})
-        return {
+        # Reporting must not roll back attempts. Pin both reads to one validated snapshot.
+        connection.execute("BEGIN")
+        _check_plan_snapshot(connection, expected)
+        report = {
             "schema": "genesis-autodev-result-v1",
             "plan_sha256": plan_sha,
             "completed": completed,
-            "failed_task": None,
-            "terminal": False,
+            "failed_task": failed_task,
+            "terminal": terminal,
             "counts": _counts(connection),
             "dispositions": _dispositions(connection),
         }
+        connection.commit()
+        return report
     finally:
         if connection.in_transaction:
             connection.rollback()
