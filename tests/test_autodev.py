@@ -276,6 +276,46 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Plan file changed during read"):
                     autodev._read_plan(plan)
 
+    def test_plan_drift_before_each_selection_stops_without_extra_attempts(self):
+        for prior, change in ((0, "append"), (1, "append"), (0, "replace")):
+            with self.subTest(prior=prior, change=change), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                plan, state, work = root / "plan", root / "db", root / "work"
+                base = task("base", 1, episodes=1)
+                write_plan(plan, [base])
+                extended = root / "extended"
+                write_plan(extended, [base, task("extra", 2, episodes=1)])
+                begin = autodev._begin_writer
+                calls = 0
+
+                def interleave(db):
+                    nonlocal calls
+                    calls += 1
+                    # First transaction syncs the plan; subsequent ones select work.
+                    if calls == prior + 2:
+                        self.assertFalse(db.in_transaction)
+                        if change == "append":
+                            autodev._sync_plan(db, *autodev._read_plan(extended), work)
+                        else:
+                            changed = task("base", 1, episodes=1, seed=9)
+                            db.execute("UPDATE tasks SET spec=?, spec_sha256=?",
+                                       (autodev._canonical(changed), autodev._digest(changed)))
+                    begin(db)
+
+                with patch.object(autodev, "_begin_writer", interleave), patch.object(
+                    autodev, "_execute", wraps=autodev._execute
+                ) as execute:
+                    with self.assertRaisesRegex(ValueError, "Plan changed"):
+                        autodev.run_plan(plan, state, work, max_tasks=2)
+                    self.assertEqual(prior, execute.call_count)
+                with sqlite3.connect(state) as db:
+                    attempts = dict(db.execute("SELECT id, attempts FROM tasks"))
+                self.assertEqual(prior, attempts["base"])
+                if change == "append":
+                    self.assertEqual(0, attempts["extra"])
+                    result = autodev.run_plan(extended, state, work)
+                    self.assertEqual("extra", result["completed"][0]["id"])
+
     def test_writer_contention_fails_with_stable_error_and_recovers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
