@@ -462,6 +462,15 @@ def _dispositions(connection: sqlite3.Connection) -> dict[str, list]:
     return result
 
 
+def _check_plan_snapshot(connection: sqlite3.Connection, expected: dict) -> None:
+    current = {
+        row["id"]: (row["spec"], row["spec_sha256"])
+        for row in connection.execute("SELECT id, spec, spec_sha256 FROM tasks")
+    }
+    if current != expected:
+        raise ValueError("Plan changed between transactions; reload the current plan")
+
+
 def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> dict:
     """Execute up to ``max_tasks`` ready items from an immutable, append-only plan."""
     if type(max_tasks) is not int or not 1 <= max_tasks <= MAX_BATCH:
@@ -475,18 +484,13 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
         _sync_plan(connection, tasks, plan_sha, workdir)
         failed_task = None
         terminal = False
-        for index in range(max_tasks):
+        for _ in range(max_tasks):
             _begin_writer(connection)
-            # A later plan may have committed since sync or the previous item.
-            current = {
-                row["id"]: (row["spec"], row["spec_sha256"])
-                for row in connection.execute("SELECT id, spec, spec_sha256 FROM tasks")
-            }
-            if current != expected:
-                raise ValueError("Plan changed between transactions; reload the current plan")
+            _check_plan_snapshot(connection, expected)
             _validate_receipts(connection, workdir)
             row = _select(connection)
             if row is None:
+                connection.commit()
                 break
             task = json.loads(row["spec"])
             attempt = row["attempts"] + 1
@@ -504,16 +508,18 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
                     ("failed" if terminal else "queued", f"{type(exc).__name__}: {exc}"[:1000], task["id"]),
                 )
                 failed_task = task["id"]
+                connection.commit()
                 break
             encoded = _canonical(receipt)
             connection.execute(
                 "UPDATE tasks SET status = 'completed', result = ?, result_sha256 = ?, last_error = NULL WHERE id = ?",
                 (encoded, _digest(receipt), task["id"]),
             )
+            connection.commit()
             completed.append({"id": task["id"], "result": result, "result_sha256": _digest(result)})
-            if index + 1 < max_tasks:
-                connection.commit()
-        # Read both summaries under the same lock as the final selection.
+        # Reporting must not roll back attempts. Pin both reads to one validated snapshot.
+        connection.execute("BEGIN")
+        _check_plan_snapshot(connection, expected)
         report = {
             "schema": "genesis-autodev-result-v1",
             "plan_sha256": plan_sha,

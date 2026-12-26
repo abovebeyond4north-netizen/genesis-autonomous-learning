@@ -400,6 +400,58 @@ class AutoDevelopmentControllerTests(unittest.TestCase):
                     autodev.run_plan(plan, state, work)
                 execute.assert_not_called()
 
+    def test_report_fault_preserves_outcome_across_restart(self):
+        for fault in ("_counts", "_dispositions"):
+            for status in ("failed", "completed"):
+                with self.subTest(fault=fault, status=status), tempfile.TemporaryDirectory() as d:
+                    root = Path(d)
+                    plan, state, work = root / "plan", root / "db", root / "work"
+                    write_plan(plan, [task("one", 1, attempts=1, episodes=1)])
+                    error = ValueError("stub") if status == "failed" else None
+                    with patch.object(autodev, "_execute", wraps=autodev._execute,
+                                      side_effect=error) as execute:
+                        with patch.object(autodev, fault, side_effect=sqlite3.OperationalError("fault")):
+                            with self.assertRaisesRegex(sqlite3.OperationalError, "fault"):
+                                autodev.run_plan(plan, state, work)
+                        with sqlite3.connect(state) as db:
+                            saved = db.execute("SELECT attempts, status FROM tasks").fetchone()
+                        resumed = autodev.run_plan(plan, state, work)
+                        self.assertEqual((1, status), saved)
+                        self.assertEqual(1, execute.call_count)
+                        self.assertEqual([], resumed["completed"])
+                        self.assertIsNone(resumed["failed_task"])
+                        self.assertEqual(1, resumed["counts"][status])
+
+    def test_report_rejects_new_plan_without_losing_completion(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            plan, state, work = root / "plan", root / "db", root / "work"
+            original = task("one", 1, episodes=1)
+            write_plan(plan, [original])
+            extended = root / "extended"
+            write_plan(extended, [original, task("two", 2, episodes=1)])
+            check = autodev._check_plan_snapshot
+            checks = 0
+
+            def before_read(db, expected):
+                nonlocal checks
+                checks += 1
+                if checks == 2:
+                    # Deferred BEGIN has not read anything yet.
+                    other = autodev._connect(state)
+                    try:
+                        autodev._sync_plan(other, *autodev._read_plan(extended), work)
+                    finally:
+                        other.close()
+                check(db, expected)
+
+            with patch.object(autodev, "_check_plan_snapshot", before_read):
+                with self.assertRaisesRegex(ValueError, "Plan changed"):
+                    autodev.run_plan(plan, state, work)
+            with sqlite3.connect(state) as db:
+                rows = db.execute("SELECT id, attempts, status FROM tasks ORDER BY id").fetchall()
+            self.assertEqual([("one", 1, "completed"), ("two", 0, "queued")], rows)
+
     def test_failures_are_bounded_and_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
