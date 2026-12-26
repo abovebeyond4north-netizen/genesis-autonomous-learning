@@ -19,6 +19,8 @@ from .program import PRIMITIVES
 from .skills import SkillLibrary
 from .trainer import run_training
 
+_SHUFFLE_MASK = 0xBADC0DE
+_TASK_MASK = 0xD0A1BEEF
 
 # Each operation is total on all strings, including the empty string.
 # The vocabulary, data types and semantics differ from the byte DSL.
@@ -178,11 +180,11 @@ def crossdomain_transfer(seed: int = 0, train_episodes: int = 100,
     templates = tuple(tuple(PRIMITIVES.index(op) for op in p.ops) for p in source)
     # Fixed, nonidentity shuffling independent of all target results.
     perm = list(range(len(STRING_OPS)))
-    random.Random(seed ^ 0xBADC0DE).shuffle(perm)
+    random.Random(seed ^ _SHUFFLE_MASK).shuffle(perm)
     if perm == list(range(len(STRING_OPS))):
         perm = perm[1:] + perm[:1]
     scrambled = tuple(tuple(perm[i] for i in seq) for seq in templates)
-    rng = random.Random(seed ^ 0xD0A1BEEF)
+    rng = random.Random(seed ^ _TASK_MASK)
     outcomes = []
     result = {'seed': seed, 'training_episodes': train_episodes,
               'evaluation_tasks_per_regime': tasks_per_regime,
@@ -233,6 +235,11 @@ def multi_seed_crossdomain(start_seed: int = 0, runs: int = 5,
                            budget: int = 300, output: Path | None = None) -> dict:
     if not 2 <= runs <= 30:
         raise ValueError('runs must be in 2..30')
+    # Random uses the magnitude of integer seeds, including after XOR.
+    seeds = range(start_seed, start_seed + runs)
+    for role, mask in (('training', 0), ('shuffle', _SHUFFLE_MASK), ('task', _TASK_MASK)):
+        if len({abs(seed ^ mask) for seed in seeds}) != runs:
+            raise ValueError(f'Duplicate {role} random stream; choose a different seed range')
     _check_output(
         output,
         ('multi_seed_summary.json',)

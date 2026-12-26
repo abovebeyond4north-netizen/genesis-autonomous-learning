@@ -2,6 +2,7 @@ import random
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from genesis.crossdomain import (STRING_OPS, string_transform, execute, make_string_task,
                                  solve_string, crossdomain_transfer, multi_seed_crossdomain)
 
@@ -47,6 +48,21 @@ class CrossDomainTests(unittest.TestCase):
             self.assertIn('adaptive', mode)
             self.assertIn('shuffled', mode)
             self.assertLessEqual(mode['adaptive']['pass_rate'], 1)
+
+    def test_duplicate_streams_rejected_before_trials_or_output(self):
+        with tempfile.TemporaryDirectory() as d, patch('genesis.crossdomain.crossdomain_transfer') as trial:
+            out = Path(d) / 'run'
+            for start, role in ((-2, 'task'), (-1, 'training')):
+                with self.subTest(start=start), self.assertRaisesRegex(ValueError, role):
+                    multi_seed_crossdomain(start, 3, output=out)
+            trial.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_distinct_signed_ranges_keep_seed_order(self):
+        for start in (-5, -1, 0):
+            with self.subTest(start=start):
+                result = multi_seed_crossdomain(start, 2, 2, 2, 10)
+                self.assertEqual([r['seed'] for r in result['per_seed']], [start, start + 1])
 
     def test_multi_seed_reproducibility(self):
         with tempfile.TemporaryDirectory() as d:
