@@ -170,8 +170,8 @@ def _connect(state: Path) -> sqlite3.Connection:
         raise ValueError("State database cannot be a symlink")
     state.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(state, timeout=0, isolation_level=None)
-    connection.row_factory = sqlite3.Row
     try:
+        connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(
@@ -193,9 +193,10 @@ def _connect(state: Path) -> sqlite3.Connection:
             );
             """
         )
-    except sqlite3.OperationalError as exc:
+    except BaseException as exc:
+        # The caller cannot close the handle until setup returns it.
         connection.close()
-        if _is_writer_contention(exc):
+        if isinstance(exc, sqlite3.OperationalError) and _is_writer_contention(exc):
             raise RuntimeError("Another controller writer is active") from exc
         raise
     return connection
