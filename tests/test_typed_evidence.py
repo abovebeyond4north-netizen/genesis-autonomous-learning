@@ -1,4 +1,5 @@
 """Completed evidence only: no training, partial resume or executor changes."""
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -44,7 +45,7 @@ class TypedEvidenceTests(unittest.TestCase):
         checkpoint._write(path, payload)
         before = path.read_bytes()
         if mode != "fresh":
-            with sqlite3.connect(state) as db:
+            with closing(sqlite3.connect(state)) as db, db:
                 stored = json.loads(db.execute("SELECT result FROM tasks").fetchone()[0])
                 stored["checkpoint_sha256"] = hashlib.sha256(before).hexdigest()
                 if mode == "legacy":
@@ -66,7 +67,7 @@ class TypedEvidenceTests(unittest.TestCase):
             self.assertEqual(replay.called, field == "valid")
         self.assertEqual(path.read_bytes(), before)
         if mode != "fresh":
-            with sqlite3.connect(state) as db:
+            with closing(sqlite3.connect(state)) as db:
                 after = db.execute("SELECT result, result_sha256 FROM tasks").fetchone()
             if mode == "legacy" and field == "valid":
                 self.assertEqual(json.loads(after[0])["schema"], controller.COMPLETION_SCHEMA)
