@@ -310,6 +310,11 @@ def _completion_receipt(task: dict, result: dict, workdir: Path, *,
 
 def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
     """Reject inconsistent persisted completion evidence before task selection."""
+    # A partial restore can leave a valid receipt above a queued prerequisite.
+    # Checking every completed edge covers the full ancestry of this DAG.
+    completed = {
+        row["id"] for row in connection.execute("SELECT id FROM tasks WHERE status = 'completed'")
+    }
     for row in connection.execute("SELECT * FROM tasks"):
         task_id = row["id"]
         spec = json.loads(row["spec"])
@@ -321,6 +326,9 @@ def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
                 or (status == "completed" and attempts == 0)):
             raise ValueError(f"Invalid persisted task state: {task_id}")
         if status == "completed":
+            for dependency in spec["depends_on"]:
+                if dependency not in completed:
+                    raise ValueError(f"Completed task {task_id} has unmet prerequisite: {dependency}")
             try:
                 stored = json.loads(row["result"])
                 if (not isinstance(stored, dict) or _canonical(stored) != row["result"]

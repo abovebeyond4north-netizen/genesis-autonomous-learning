@@ -46,6 +46,18 @@ If a process ends between checkpoint writes and ledger commit, the next run
 re-enters the same task with explicit checkpoint resume. Existing task mutation
 or removal fails closed.
 
+Before selecting work, the controller checks that every completed task has
+all its prerequisites marked completed. For example, restoring A to queued
+while leaving B completed in A → B → C stops the entire batch before C can
+run. A valid receipt for B alone cannot establish a consistent history.
+This is different from resuming B when A is completed and C has not run.
+
+On an unmet-prerequisite error, stop the writer and preserve the inconsistent
+ledger and checkpoints for diagnosis. Restore the plan, SQLite state and
+checkpoint directory together from a known consistent backup before retrying.
+Do not mark tasks complete manually or discard receipts to force a restart.
+The controller does not repair inconsistent history automatically.
+
 Every result also reports deterministic queued-task dispositions. `ready`
 contains selectable task IDs; `blocked` carries explicit plan reasons;
 `blocked_dependencies` names immutable blocked roots; `waiting` names genuinely
