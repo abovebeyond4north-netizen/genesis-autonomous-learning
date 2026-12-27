@@ -528,12 +528,16 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1,
             try:
                 # Under the writer lock, capture committed history, not attempts.
                 prior = None
-                if report_progress:
+                # Reject inconsistent history before resume can append an episode.
+                macros_disabled = not task["config"]["use_macros"]
+                if report_progress or macros_disabled:
                     path = workdir / f"{task['id']}.json"
                     if path.exists():
                         prior = checkpoint_module._read(path)["events"]
                         if not isinstance(prior, list):
                             raise ValueError("Invalid checkpoint history")
+                        if macros_disabled and any(e["macro_uses"] for e in prior):
+                            raise ValueError("Macro use recorded with macros disabled")
                 result = _execute(task, workdir)
                 receipt = _completion_receipt(task, result, workdir, prior_events=prior)
             except Exception as exc:
