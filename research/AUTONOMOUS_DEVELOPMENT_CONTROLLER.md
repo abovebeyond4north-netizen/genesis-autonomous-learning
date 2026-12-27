@@ -80,6 +80,21 @@ python -m genesis.autodev \
   --max-tasks 1
 ```
 
+### Optional recovery reporting
+
+Pass `--report-progress` (Python: `report_progress=True`) to add a
+`progress` object to each entry in `completed` for this invocation only.
+For example, resuming one saved episode toward a target of two gives
+`{"checkpoint_present": true, "prior_episodes": 1, "new_episodes": 1}`.
+A saved empty checkpoint differs from a fresh start by the presence flag.
+A fully recovered checkpoint contributes zero new episodes.
+
+Counts describe committed events, not physical search starts, interrupted
+work or total compute. Under the single-writer contract, reporting adds one
+bounded read for existing checkpoints and checks that the saved events remain
+a prefix of the verified final history. No progress field is persisted in
+receipts. Omit the flag for the original output; no migration is required.
+
 Rollback is deletion of the controller branch or, after integration, reverting
 its merge commit. Learner defaults and the existing checkpoint implementation
 are unchanged.

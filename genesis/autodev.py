@@ -236,7 +236,8 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str,
         raise
 
 
-def _checkpoint_evidence(task: dict, workdir: Path, result: dict) -> dict[str, str]:
+def _checkpoint_evidence(task: dict, workdir: Path, result: dict, *,
+                         prior_events: list | None = None) -> dict[str, str]:
     """Bind a reconstructed result to one captured checkpoint and executor."""
     task_id = task["id"]
     path = workdir / f"{task_id}.json"
@@ -267,6 +268,10 @@ def _checkpoint_evidence(task: dict, workdir: Path, result: dict) -> dict[str, s
                 or not isinstance(payload["events"], list)
                 or len(payload["events"]) != config["episodes"]):
             raise ValueError("Checkpoint evidence mismatch")
+        if prior_events is not None:
+            prefix = payload["events"][:len(prior_events)]
+            if _canonical(prefix) != _canonical(prior_events):
+                raise ValueError("Checkpoint history changed")
         checkpoint_sha256 = hashlib.sha256(data).hexdigest()
         # Replay only the captured bytes; the original file is never resumed
         # by verification. The completed event count was checked above.
@@ -293,8 +298,9 @@ def _checkpoint_evidence(task: dict, workdir: Path, result: dict) -> dict[str, s
     }
 
 
-def _completion_receipt(task: dict, result: dict, workdir: Path) -> dict:
-    evidence = _checkpoint_evidence(task, workdir, result)
+def _completion_receipt(task: dict, result: dict, workdir: Path, *,
+                        prior_events: list | None = None) -> dict:
+    evidence = _checkpoint_evidence(task, workdir, result, prior_events=prior_events)
     return {
         "schema": COMPLETION_SCHEMA,
         "result": result,
@@ -476,10 +482,13 @@ def _check_plan_snapshot(connection: sqlite3.Connection, expected: dict) -> None
         raise ValueError("Plan changed between transactions; reload the current plan")
 
 
-def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> dict:
+def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1,
+             report_progress: bool = False) -> dict:
     """Execute up to ``max_tasks`` ready items from an immutable, append-only plan."""
     if type(max_tasks) is not int or not 1 <= max_tasks <= MAX_BATCH:
         raise ValueError("Batch size outside bounded range")
+    if type(report_progress) is not bool:
+        raise ValueError("Expected boolean progress flag")
     tasks, plan_sha = _read_plan(Path(plan))
     expected = {task["id"]: (_canonical(task), _digest(task)) for task in tasks}
     workdir = _safe_workdir(Path(workdir))
@@ -504,8 +513,16 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
                 (attempt, task["id"]),
             )
             try:
+                # Under the writer lock, capture committed history, not attempts.
+                prior = None
+                if report_progress:
+                    path = workdir / f"{task['id']}.json"
+                    if path.exists():
+                        prior = checkpoint_module._read(path)["events"]
+                        if not isinstance(prior, list):
+                            raise ValueError("Invalid checkpoint history")
                 result = _execute(task, workdir)
-                receipt = _completion_receipt(task, result, workdir)
+                receipt = _completion_receipt(task, result, workdir, prior_events=prior)
             except Exception as exc:
                 terminal = attempt >= task["max_attempts"]
                 connection.execute(
@@ -522,6 +539,13 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1) -> d
             )
             connection.commit()
             completed.append({"id": task["id"], "result": result, "result_sha256": _digest(result)})
+            if report_progress:
+                count = len(prior) if prior is not None else 0
+                completed[-1]["progress"] = {
+                    "checkpoint_present": prior is not None,
+                    "prior_episodes": count,
+                    "new_episodes": result["episodes"] - count,
+                }
         # Reporting must not roll back attempts. Pin both reads to one validated snapshot.
         connection.execute("BEGIN")
         _check_plan_snapshot(connection, expected)
@@ -548,8 +572,11 @@ def main() -> None:
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--max-tasks", type=int, default=1)
+    parser.add_argument("--report-progress", action="store_true",
+                        help="Show prior and new committed episodes, not interrupted work")
     args = parser.parse_args()
-    print(json.dumps(run_plan(args.plan, args.state, args.workdir, max_tasks=args.max_tasks), indent=2))
+    print(json.dumps(run_plan(args.plan, args.state, args.workdir, max_tasks=args.max_tasks,
+                              report_progress=args.report_progress), indent=2))
 
 
 if __name__ == "__main__":
