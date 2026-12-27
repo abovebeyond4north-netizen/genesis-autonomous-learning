@@ -284,6 +284,9 @@ def _checkpoint_evidence(task: dict, workdir: Path, result: dict, *,
             )
             if _canonical(result) != _canonical(reconstructed):
                 raise ValueError("Completed result does not match checkpoint summary")
+        # Replay validates event types and ranges, but not this plan invariant.
+        if not config["use_macros"] and any(e["macro_uses"] for e in payload["events"]):
+            raise ValueError("Macro use recorded with macros disabled")
         # Fail closed if a competing writer replaced the file during replay.
         if path.is_symlink() or not path.is_file():
             raise ValueError("Checkpoint changed during verification")

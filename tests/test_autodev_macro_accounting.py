@@ -1,0 +1,70 @@
+"""Completed evidence must respect the plan's macro setting."""
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from genesis import autodev, checkpoint
+
+
+class MacroAccountingTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.plan, self.state, self.work = root / "plan", root / "ledger", root / "work"
+        self.path = self.work / "a.json"
+        # The second identical challenge can reuse the first two-op solution.
+        challenge = SimpleNamespace(max_depth=2, examples=[(i, i + 2) for i in range(8)])
+        judge = SimpleNamespace(validation_accuracy=lambda p: 1., final_accuracy=lambda p: 1.)
+        self.enterContext(patch.object(checkpoint, "make_task", return_value=(challenge, judge)))
+        self.enterContext(patch.object(checkpoint.Curriculum, "pick", return_value=2))
+
+    def prepare(self, enabled=False):
+        config = dict(episodes=2, seed=0, budget=48, use_macros=enabled)
+        task = dict(id="a", priority=1, operation="checkpoint_training", max_attempts=1,
+                    depends_on=[], blocked_reason=None, config=config)
+        self.plan.write_text(json.dumps(dict(schema=autodev.PLAN_SCHEMA, tasks=[task])))
+        checkpoint.run_checkpointed(self.path, **config)
+        events = checkpoint._read(self.path)["events"]
+        self.assertEqual([0, int(enabled)], [e["macro_uses"] for e in events])
+
+    def execute(self):
+        return autodev.run_plan(self.plan, self.state, self.work)
+
+    def inconsistent(self):
+        payload = checkpoint._read(self.path)
+        payload["events"][1]["macro_uses"] = 1
+        checkpoint._write(self.path, payload)
+        return self.path.read_bytes()
+
+    def test_preloaded_disabled(self):
+        self.prepare()
+        before = self.inconsistent()
+        self.assertEqual("a", self.execute()["failed_task"])
+        with closing(sqlite3.connect(self.state)) as db:
+            self.assertEqual(("failed", None, None), db.execute(
+                "SELECT status, result, result_sha256 FROM tasks").fetchone())
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_legacy_disabled(self):
+        self.prepare()
+        raw = self.execute()["completed"][0]["result"]
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("UPDATE tasks SET result=?, result_sha256=?",
+                       (autodev._canonical(raw), autodev._digest(raw)))
+            db.commit()
+            row = db.execute("SELECT * FROM tasks").fetchone()
+        before = self.inconsistent()
+        with self.assertRaisesRegex(ValueError, "Invalid completed receipt: a"):
+            self.execute()
+        with closing(sqlite3.connect(self.state)) as db:
+            self.assertEqual(row, db.execute("SELECT * FROM tasks").fetchone())
+        self.assertEqual(before, self.path.read_bytes())
+
+    def test_enabled_reuse_and_restart(self):
+        self.prepare(enabled=True)
+        self.assertEqual(1, self.execute()["counts"]["completed"])
+        self.assertEqual([], self.execute()["completed"])
