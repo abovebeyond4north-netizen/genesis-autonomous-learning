@@ -66,6 +66,54 @@ class AncestorTests(unittest.TestCase):
     def test_failed_second_parent(self):
         self.check_inconsistent("failed")
 
+    def check_blocked_restore(self, *, after_sync):
+        # Restore only completion data from a different, unblocked plan.
+        with closing(sqlite3.connect(self.state)) as db:
+            result, digest = db.execute(
+                "SELECT result, result_sha256 FROM tasks WHERE id='b'"
+            ).fetchone()
+        plan = json.loads(self.plan.read_text())
+        parent, child = plan["tasks"][1:3]
+        parent["blocked_reason"] = "fixture pending"
+        child["depends_on"] = ["b"]
+        plan["tasks"] = [parent, child]
+        self.plan.write_text(json.dumps(plan))
+        self.state = self.state.with_name("blocked-ledger")
+        source = self.work / "b.json"
+        self.work = self.work.with_name("blocked-work")
+        self.assertEqual([], self.execute())
+
+        def restore():
+            (self.work / "b.json").write_bytes(source.read_bytes())
+            with closing(sqlite3.connect(self.state)) as db:
+                db.execute("UPDATE tasks SET status='completed', attempts=1, "
+                           "result=?, result_sha256=? WHERE id='b'", (result, digest))
+                db.commit()
+            return self.snapshot()
+
+        sync = autodev._sync_plan
+        before = None if after_sync else restore()
+
+        def sync_then_restore(*args):
+            nonlocal before
+            sync(*args)
+            if after_sync:
+                before = restore()
+
+        with patch.object(autodev, "_sync_plan", side_effect=sync_then_restore), \
+                patch.object(autodev, "_execute", wraps=autodev._execute) as execute:
+            with self.assertRaisesRegex(ValueError, "Blocked task marked completed: b"):
+                self.execute()
+            execute.assert_not_called()
+        self.search.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+
+    def test_blocked_completion_at_sync(self):
+        self.check_blocked_restore(after_sync=False)
+
+    def test_blocked_completion_before_selection(self):
+        self.check_blocked_restore(after_sync=True)
+
     def test_coherent_join_recovery(self):
         self.restore_row("join", "queued")
         files = self.snapshot()[2]

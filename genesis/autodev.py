@@ -326,6 +326,8 @@ def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
                 or (status == "completed" and attempts == 0)):
             raise ValueError(f"Invalid persisted task state: {task_id}")
         if status == "completed":
+            if spec["blocked_reason"] is not None:
+                raise ValueError(f"Blocked task marked completed: {task_id}")
             for dependency in spec["depends_on"]:
                 if dependency not in completed:
                     raise ValueError(f"Completed task {task_id} has unmet prerequisite: {dependency}")
