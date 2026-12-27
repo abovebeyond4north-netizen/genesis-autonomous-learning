@@ -22,23 +22,46 @@ class MacroAccountingTests(unittest.TestCase):
         self.enterContext(patch.object(checkpoint, "make_task", return_value=(challenge, judge)))
         self.enterContext(patch.object(checkpoint.Curriculum, "pick", return_value=2))
 
-    def prepare(self, enabled=False):
+    def prepare(self, enabled=False, *, initial=2):
         config = dict(episodes=2, seed=0, budget=48, use_macros=enabled)
         task = dict(id="a", priority=1, operation="checkpoint_training", max_attempts=1,
                     depends_on=[], blocked_reason=None, config=config)
         self.plan.write_text(json.dumps(dict(schema=autodev.PLAN_SCHEMA, tasks=[task])))
-        checkpoint.run_checkpointed(self.path, **config)
+        checkpoint.run_checkpointed(self.path, **dict(config, episodes=initial))
         events = checkpoint._read(self.path)["events"]
-        self.assertEqual([0, int(enabled)], [e["macro_uses"] for e in events])
+        self.assertEqual([0, int(enabled)][:initial], [e["macro_uses"] for e in events])
 
     def execute(self):
         return autodev.run_plan(self.plan, self.state, self.work)
 
     def inconsistent(self):
         payload = checkpoint._read(self.path)
-        payload["events"][1]["macro_uses"] = 1
+        payload["events"][-1]["macro_uses"] = 1
         checkpoint._write(self.path, payload)
         return self.path.read_bytes()
+
+    def test_inconsistent_prefix_stops_before_resume(self):
+        self.prepare(initial=1)
+        before = self.inconsistent()
+        with patch.object(checkpoint, "synthesize", wraps=checkpoint.synthesize) as search, \
+                patch.object(checkpoint, "_write", wraps=checkpoint._write) as write:
+            self.assertTrue(self.execute()["terminal"])
+            search.assert_not_called()
+            write.assert_not_called()
+        self.assertEqual(before, self.path.read_bytes())
+        with closing(sqlite3.connect(self.state)) as db:
+            self.assertEqual(("failed", 1, None, None), db.execute(
+                "SELECT status, attempts, result, result_sha256 FROM tasks").fetchone())
+
+    def test_clean_disabled_prefix_resumes(self):
+        self.prepare(initial=1)
+        self.assertEqual(1, self.execute()["counts"]["completed"])
+        self.assertEqual([0, 0], [e["macro_uses"] for e in checkpoint._read(self.path)["events"]])
+
+    def test_enabled_prefix_resumes_with_reuse(self):
+        self.prepare(enabled=True, initial=1)
+        self.assertEqual(1, self.execute()["counts"]["completed"])
+        self.assertEqual([0, 1], [e["macro_uses"] for e in checkpoint._read(self.path)["events"]])
 
     def test_preloaded_disabled(self):
         self.prepare()
