@@ -40,6 +40,27 @@ class MacroAccountingTests(unittest.TestCase):
         checkpoint._write(self.path, payload)
         return self.path.read_bytes()
 
+    def check_integer_flag(self, enabled):
+        self.prepare(enabled=enabled, initial=1)
+        payload = checkpoint._read(self.path)
+        payload["config"]["use_macros"] = int(enabled)
+        checkpoint._write(self.path, payload)
+        before = self.path.read_bytes()
+        with patch.object(checkpoint, "synthesize", wraps=checkpoint.synthesize) as search, \
+                patch.object(checkpoint, "_write", wraps=checkpoint._write) as write:
+            result = self.execute()
+        with closing(sqlite3.connect(self.state)) as db:
+            row = db.execute("SELECT status, attempts, result, result_sha256 FROM tasks").fetchone()
+        self.assertEqual((0, 0, True, True), (
+            search.call_count, write.call_count, before == self.path.read_bytes(), result["terminal"]))
+        self.assertEqual(("failed", 1, None, None), row)
+
+    def test_integer_zero_cannot_resume_disabled(self):
+        self.check_integer_flag(False)
+
+    def test_integer_one_cannot_resume_enabled(self):
+        self.check_integer_flag(True)
+
     def test_inconsistent_prefix_stops_before_resume(self):
         self.prepare(initial=1)
         before = self.inconsistent()
