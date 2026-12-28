@@ -236,6 +236,12 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str,
         raise
 
 
+def _matches_checkpoint_config(stored: object, config: dict) -> bool:
+    # Resume can extend the episode target; only these settings are persisted.
+    expected = {key: config[key] for key in ("seed", "budget", "use_macros")}
+    return _canonical(stored) == _canonical(expected)
+
+
 def _checkpoint_evidence(task: dict, workdir: Path, result: dict, *,
                          prior_events: list | None = None) -> dict[str, str]:
     """Bind a reconstructed result to one captured checkpoint and executor."""
@@ -258,11 +264,7 @@ def _checkpoint_evidence(task: dict, workdir: Path, result: dict, *,
                 or set(payload) != {"version", "identity", "config", "rng", "events"}
                 or type(payload["version"]) is not int or payload["version"] != 1
                 or _canonical(payload["identity"]) != _canonical(identity)
-                or _canonical(payload["config"]) != _canonical({
-                    "seed": config["seed"],
-                    "budget": config["budget"],
-                    "use_macros": config["use_macros"],
-                })
+                or not _matches_checkpoint_config(payload["config"], config)
                 or not isinstance(payload["rng"], list) or len(payload["rng"]) != 3
                 or type(payload["rng"][0]) is not int or payload["rng"][0] != 3
                 or not isinstance(payload["events"], list)
@@ -528,16 +530,18 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1,
             try:
                 # Under the writer lock, capture committed history, not attempts.
                 prior = None
-                # Reject inconsistent history before resume can append an episode.
-                macros_disabled = not task["config"]["use_macros"]
-                if report_progress or macros_disabled:
-                    path = workdir / f"{task['id']}.json"
-                    if path.exists():
-                        prior = checkpoint_module._read(path)["events"]
-                        if not isinstance(prior, list):
-                            raise ValueError("Invalid checkpoint history")
-                        if macros_disabled and any(e["macro_uses"] for e in prior):
-                            raise ValueError("Macro use recorded with macros disabled")
+                path = workdir / f"{task['id']}.json"
+                if path.exists():
+                    # Resume rewrites config, so check JSON types before execution.
+                    payload = checkpoint_module._read(path)
+                    config = task["config"]
+                    if not _matches_checkpoint_config(payload["config"], config):
+                        raise ValueError("Checkpoint configuration mismatch")
+                    prior = payload["events"]
+                    if not isinstance(prior, list):
+                        raise ValueError("Invalid checkpoint history")
+                    if not config["use_macros"] and any(e["macro_uses"] for e in prior):
+                        raise ValueError("Macro use recorded with macros disabled")
                 result = _execute(task, workdir)
                 receipt = _completion_receipt(task, result, workdir, prior_events=prior)
             except Exception as exc:
