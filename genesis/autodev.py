@@ -532,11 +532,13 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1,
                 prior = None
                 path = workdir / f"{task['id']}.json"
                 if path.exists():
-                    # Resume rewrites config, so check JSON types before execution.
+                    # Resume rewrites config and identity; check JSON types first.
                     payload = checkpoint_module._read(path)
                     config = task["config"]
                     if not _matches_checkpoint_config(payload["config"], config):
                         raise ValueError("Checkpoint configuration mismatch")
+                    if _canonical(payload["identity"]) != _canonical(checkpoint_module._identity()):
+                        raise ValueError("Checkpoint executor identity mismatch")
                     prior = payload["events"]
                     if not isinstance(prior, list):
                         raise ValueError("Invalid checkpoint history")

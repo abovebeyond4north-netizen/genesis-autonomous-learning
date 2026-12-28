@@ -44,6 +44,16 @@ class MacroAccountingTests(unittest.TestCase):
         self.prepare(enabled=enabled, initial=1)
         payload = checkpoint._read(self.path)
         payload["config"]["use_macros"] = int(enabled)
+        self.check_invalid_prefix(payload)
+
+    def test_float_python_major_cannot_resume(self):
+        self.prepare(initial=1)
+        payload = checkpoint._read(self.path)
+        version = payload["identity"]["python"]
+        version[0] = float(version[0])
+        self.check_invalid_prefix(payload)
+
+    def check_invalid_prefix(self, payload):
         checkpoint._write(self.path, payload)
         before = self.path.read_bytes()
         with patch.object(checkpoint, "synthesize", wraps=checkpoint.synthesize) as search, \
