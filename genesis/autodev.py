@@ -242,6 +242,11 @@ def _matches_checkpoint_config(stored: object, config: dict) -> bool:
     return _canonical(stored) == _canonical(expected)
 
 
+def _valid_rng_header(state: object) -> bool:
+    return (isinstance(state, list) and len(state) == 3
+            and type(state[0]) is int and state[0] == 3)
+
+
 def _checkpoint_evidence(task: dict, workdir: Path, result: dict, *,
                          prior_events: list | None = None) -> dict[str, str]:
     """Bind a reconstructed result to one captured checkpoint and executor."""
@@ -265,8 +270,7 @@ def _checkpoint_evidence(task: dict, workdir: Path, result: dict, *,
                 or type(payload["version"]) is not int or payload["version"] != 1
                 or _canonical(payload["identity"]) != _canonical(identity)
                 or not _matches_checkpoint_config(payload["config"], config)
-                or not isinstance(payload["rng"], list) or len(payload["rng"]) != 3
-                or type(payload["rng"][0]) is not int or payload["rng"][0] != 3
+                or not _valid_rng_header(payload["rng"])
                 or not isinstance(payload["events"], list)
                 or len(payload["events"]) != config["episodes"]):
             raise ValueError("Checkpoint evidence mismatch")
@@ -532,13 +536,15 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1,
                 prior = None
                 path = workdir / f"{task['id']}.json"
                 if path.exists():
-                    # Resume rewrites config and identity; check JSON types first.
+                    # Check types before resume rewrites checkpoint metadata.
                     payload = checkpoint_module._read(path)
                     config = task["config"]
                     if not _matches_checkpoint_config(payload["config"], config):
                         raise ValueError("Checkpoint configuration mismatch")
                     if _canonical(payload["identity"]) != _canonical(checkpoint_module._identity()):
                         raise ValueError("Checkpoint executor identity mismatch")
+                    if not _valid_rng_header(payload["rng"]):
+                        raise ValueError("Invalid checkpoint RNG header")
                     prior = payload["events"]
                     if not isinstance(prior, list):
                         raise ValueError("Invalid checkpoint history")
