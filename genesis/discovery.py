@@ -23,6 +23,11 @@ from .skills import SkillLibrary
 from .trainer import run_training
 from .crossdomain import STRING_OPS, string_transform
 
+_WORLD_MASK = 0x9B48F1
+_ANCHOR_MASK = 0xABCDEF
+_SHUFFLE_MASK = 0xBADC0DE
+_EVAL_MASK = 0x1230C0DE
+
 
 class OpaqueHexWorld:
     """Opaque permutation of six byte operators acting on encoded byte strings.
@@ -231,7 +236,7 @@ def discovery_transfer(seed: int = 0, train_episodes: int = 100,
         run_training(train_episodes, seed, budget, directory)
         numeric_skills = SkillLibrary(directory / 'skills.json').macros()
     templates = tuple(tuple(PRIMITIVES.index(op) for op in p.ops) for p in numeric_skills)
-    rng = random.Random(seed ^ 0x9B48F1)
+    rng = random.Random(seed ^ _WORLD_MASK)
     permutation = list(range(len(PRIMITIVES)))
     rng.shuffle(permutation)
     if permutation == list(range(len(PRIMITIVES))):
@@ -239,13 +244,13 @@ def discovery_transfer(seed: int = 0, train_episodes: int = 100,
     world = OpaqueHexWorld(tuple(permutation))
     # Calibration and confirmation anchors are disjoint; no multi-byte evaluation
     # samples or evaluation program outputs are available to inference.
-    anchors = random.Random(seed ^ 0xABCDEF).sample(range(256), 16)
+    anchors = random.Random(seed ^ _ANCHOR_MASK).sample(range(256), 16)
     inference = infer_mapping(world.apply, world.size, tuple(anchors[:8]), tuple(anchors[8:]))
     mapping = inference['mapping']
     if mapping is not None:
         projected = tuple(tuple(mapping[i] for i in seq) for seq in templates)
         shuffled_mapping = mapping[:]
-        random.Random(seed ^ 0xBADC0DE).shuffle(shuffled_mapping)
+        random.Random(seed ^ _SHUFFLE_MASK).shuffle(shuffled_mapping)
         if shuffled_mapping == mapping:
             shuffled_mapping = shuffled_mapping[1:] + shuffled_mapping[:1]
         scrambled = tuple(tuple(shuffled_mapping[i] for i in seq) for seq in templates)
@@ -269,7 +274,7 @@ def discovery_transfer(seed: int = 0, train_episodes: int = 100,
                          'The unrelated native string domain should trigger abstention. '
                          'No open-ended cross-domain semantics are demonstrated.')}
     all_records = []
-    eval_rng = random.Random(seed ^ 0x1230C0DE)
+    eval_rng = random.Random(seed ^ _EVAL_MASK)
     for regime in ('related', 'independent'):
         records = []
         for task_id in range(tasks_per_regime):
@@ -304,6 +309,14 @@ def multiseed_discovery(start_seed: int = 0, runs: int = 5, train_episodes: int 
                         output: Path | None = None) -> dict:
     if not 2 <= runs <= 30:
         raise ValueError('runs must be in 2..30')
+    # Random uses integer magnitudes. Check each role after its seed transform
+    # before any training or output, including the conditional shuffle arm.
+    seeds = range(start_seed, start_seed + runs)
+    for role, mask in (('training', 0), ('world', _WORLD_MASK),
+                       ('anchor', _ANCHOR_MASK), ('shuffle', _SHUFFLE_MASK),
+                       ('evaluation', _EVAL_MASK)):
+        if len({abs(seed ^ mask) for seed in seeds}) != runs:
+            raise ValueError(f'Duplicate {role} random stream; choose a different seed range')
     per_seed = [discovery_transfer(start_seed + i, train_episodes, tasks_per_regime,
                                   budget, output / f'seed_{start_seed + i}' if output else None)
                 for i in range(runs)]

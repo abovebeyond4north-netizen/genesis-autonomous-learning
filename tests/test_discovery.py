@@ -1,8 +1,11 @@
 import json
 import random
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from genesis.discovery import (OpaqueHexWorld, infer_mapping, execute, make_task, solve,
                                discovery_transfer, multiseed_discovery)
@@ -84,6 +87,32 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(set(r['regimes']), {'related', 'independent'})
         for arm in ('baseline', 'learned', 'shuffled'):
             self.assertIn(arm, r['regimes']['related'])
+
+    def test_duplicate_streams_rejected_before_first_trial(self):
+        for start, role in ((-1, 'training'), (-2, 'world')):
+            with self.subTest(start=start), patch('genesis.discovery.discovery_transfer') as trial:
+                with self.assertRaisesRegex(ValueError, f'Duplicate {role} random stream'):
+                    multiseed_discovery(start, 3)
+                trial.assert_not_called()
+
+    def test_distinct_signed_and_default_ranges_reach_first_trial(self):
+        for start, runs in ((-1, 2), (-3, 3), (0, 5)):
+            with self.subTest(start=start), patch('genesis.discovery.discovery_transfer',
+                                                 side_effect=StopIteration) as trial:
+                with self.assertRaises(StopIteration):
+                    multiseed_discovery(start, runs)
+                trial.assert_called_once()
+
+    def test_cli_rejects_transformed_alias_without_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'run'
+            result = subprocess.run(
+                [sys.executable, '-m', 'genesis', 'discover', '--seed', '-2',
+                 '--runs', '3', '--episodes', '2', '--tasks', '2', '--budget', '10',
+                 '--output', str(output)], capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Duplicate world random stream', result.stderr)
+            self.assertFalse(output.exists())
 
     def test_multiseed_writes_reproducible_records(self):
         with tempfile.TemporaryDirectory() as temp:
