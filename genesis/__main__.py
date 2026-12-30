@@ -75,6 +75,15 @@ def main() -> None:
     args = p.parse_args()
     if args.command in ("crossdomain", "discover", "emerge") and args.runs < 1:
         p.error("--runs must be at least 1")
+    if args.command in ("emerge", "partial") and args.output is not None:
+        # Check both destinations before doing work or writing either result.
+        root = args.output
+        if root.is_symlink() or (root.exists() and not root.is_dir()):
+            p.error("--output must be a real directory")
+        second = "invented_representation.json" if args.command == "emerge" else "trials.jsonl"
+        for path in (root / "summary.json", root / second):
+            if path.exists() or path.is_symlink():
+                p.error(f"--output already contains {path.name}; choose a fresh run directory")
     if args.command == "train":
         result = run_training(args.episodes, args.seed, args.budget, args.output)
     elif args.command == "multiseed":
