@@ -114,10 +114,47 @@ class DiscoveryTests(unittest.TestCase):
             self.assertIn('Duplicate world random stream', result.stderr)
             self.assertFalse(output.exists())
 
+    def test_reserved_outputs_rejected_before_work(self):
+        for name in ('summary.json', 'trials.jsonl', 'multi_seed_summary.json',
+                     'seed_3', 'seed_4', 'seed_4/summary.json'):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                target = root / name
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(b'keep')
+                before = set(root.rglob('*'))
+                multi = name.startswith(('multi_', 'seed_'))
+                hook = 'discovery_transfer' if multi else 'run_training'
+                with patch('genesis.discovery.' + hook, side_effect=AssertionError) as work:
+                    with self.assertRaisesRegex(ValueError, 'Discovery output'):
+                        if multi:
+                            multiseed_discovery(3, 2, output=root)
+                        else:
+                            discovery_transfer(output=root)
+                    work.assert_not_called()
+                self.assertEqual(set(root.rglob('*')), before)
+                self.assertEqual(target.read_bytes(), b'keep')
+
+    def test_invalid_root_and_dangling_destination(self):
+        with tempfile.TemporaryDirectory() as temp, patch('genesis.discovery.run_training') as train:
+            root = Path(temp)
+            log = root / 'log'
+            log.write_bytes(b'keep')
+            (root / 'summary.json').symlink_to(root / 'absent')
+            link = root / 'alias'
+            link.symlink_to(root, target_is_directory=True)
+            for output in (log, link, root):
+                with self.assertRaisesRegex(ValueError, 'Discovery output'):
+                    discovery_transfer(output=output)
+            train.assert_not_called()
+            self.assertFalse((root / 'absent').exists())
+
     def test_multiseed_writes_reproducible_records(self):
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp)
+            (p / 'log').write_bytes(b'keep')
             r = multiseed_discovery(0, 2, 8, 5, 90, p)
+            self.assertEqual((p / 'log').read_bytes(), b'keep')
             self.assertEqual(len(r['per_seed']), 2)
             self.assertTrue((p / 'multi_seed_summary.json').exists())
             self.assertEqual(len((p / 'seed_0' / 'trials.jsonl').read_text().splitlines()), 10)

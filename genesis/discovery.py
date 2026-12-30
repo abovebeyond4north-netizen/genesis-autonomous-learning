@@ -226,11 +226,24 @@ def _summary(records: list[dict], arm: str) -> dict:
             'primitive_applications': sum(r[arm + '_work'] for r in records)}
 
 
+def _check_output(output: Path | None, reserved: tuple[str, ...]) -> None:
+    """Single-writer preflight; unrelated files may share the run root."""
+    if output is None:
+        return
+    if output.is_symlink() or (output.exists() and not output.is_dir()):
+        raise ValueError('Discovery output must be a real directory')
+    for name in reserved:
+        path = output / name
+        if path.exists() or path.is_symlink():
+            raise ValueError(f'Discovery output already contains {name}; choose a fresh run directory')
+
+
 def discovery_transfer(seed: int = 0, train_episodes: int = 100,
                        tasks_per_regime: int = 100, budget: int = 300,
                        output: Path | None = None) -> dict:
     if train_episodes < 1 or tasks_per_regime < 1 or budget < 1:
         raise ValueError('Invalid experiment budget')
+    _check_output(output, ('summary.json', 'trials.jsonl'))
     with TemporaryDirectory() as temp:
         directory = Path(temp)
         run_training(train_episodes, seed, budget, directory)
@@ -317,6 +330,7 @@ def multiseed_discovery(start_seed: int = 0, runs: int = 5, train_episodes: int 
                        ('evaluation', _EVAL_MASK)):
         if len({abs(seed ^ mask) for seed in seeds}) != runs:
             raise ValueError(f'Duplicate {role} random stream; choose a different seed range')
+    _check_output(output, ('multi_seed_summary.json', *(f'seed_{seed}' for seed in seeds)))
     per_seed = [discovery_transfer(start_seed + i, train_episodes, tasks_per_regime,
                                   budget, output / f'seed_{start_seed + i}' if output else None)
                 for i in range(runs)]
