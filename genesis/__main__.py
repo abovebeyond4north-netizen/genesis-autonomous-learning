@@ -73,6 +73,8 @@ def main() -> None:
     w.add_argument("--seed", type=int, default=0)
     w.add_argument("--episodes", type=int, default=30)
     args = p.parse_args()
+    if args.command in ("crossdomain", "discover", "emerge") and args.runs < 1:
+        p.error("--runs must be at least 1")
     if args.command == "train":
         result = run_training(args.episodes, args.seed, args.budget, args.output)
     elif args.command == "multiseed":
