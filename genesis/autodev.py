@@ -214,6 +214,12 @@ def _sync_plan(connection: sqlite3.Connection, tasks: list[dict], plan_sha: str,
         incoming = {task["id"]: task for task in tasks}
         if set(existing) - set(incoming):
             raise ValueError("Plan evolution must be append-only")
+        # A revision and all its tasks commit together. Recreating a lost
+        # row on exact replay would silently reset its attempt budget.
+        if incoming.keys() - existing.keys() and connection.execute(
+            "SELECT 1 FROM plan_revisions WHERE sha256 = ?", (plan_sha,)
+        ).fetchone() is not None:
+            raise ValueError("Missing tasks for known plan revision")
         for task in tasks:
             encoded = _canonical(task)
             sha = _digest(task)
