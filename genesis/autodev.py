@@ -337,6 +337,9 @@ def _validate_receipts(connection: sqlite3.Connection, workdir: Path) -> None:
         if status == "completed" and spec["blocked_reason"] is not None:
             raise ValueError(f"Blocked task marked completed: {task_id}")
         if attempts:
+            # An immutable block rules out even a failed dispatch.
+            if spec["blocked_reason"] is not None:
+                raise ValueError(f"Blocked task has attempts: {task_id}")
             for dependency in spec["depends_on"]:
                 if dependency not in completed:
                     kind = "Completed" if status == "completed" else "Attempted"
