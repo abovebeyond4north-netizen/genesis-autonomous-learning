@@ -114,6 +114,52 @@ class AncestorTests(unittest.TestCase):
     def test_blocked_completion_before_selection(self):
         self.check_blocked_restore(after_sync=True)
 
+    def check_blocked_attempt(self, attempts, *, after_sync):
+        plan = json.loads(self.plan.read_text())
+        plan["tasks"].append(dict(plan["tasks"][-1], id="held", depends_on=[],
+                                  blocked_reason="fixture pending"))
+        self.plan.write_text(json.dumps(plan))
+        sync = autodev._sync_plan
+        tasks, digest = autodev._read_plan(self.plan)
+        with closing(autodev._connect(self.state)) as db:
+            sync(db, tasks, digest, self.work)
+
+        def restore():
+            status = "queued" if attempts == 1 else "failed"
+            with closing(sqlite3.connect(self.state)) as db:
+                db.execute("UPDATE tasks SET attempts=?, status=?, last_error=? WHERE id='held'",
+                           (attempts, status, "RuntimeError: fixture"))
+                db.commit()
+            return self.snapshot()
+
+        before = None if after_sync else restore()
+
+        def sync_then_restore(*args):
+            nonlocal before
+            sync(*args)
+            if after_sync:
+                before = restore()
+
+        # Leaf is independently ready, so merely skipping held is insufficient.
+        with patch.object(autodev, "_sync_plan", side_effect=sync_then_restore), \
+                patch.object(autodev, "_execute", side_effect=RuntimeError("unexpected")) as execute:
+            with self.assertRaisesRegex(ValueError, "Blocked task has attempts: held"):
+                self.execute()
+            execute.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+
+    def test_blocked_retry_at_sync(self):
+        self.check_blocked_attempt(1, after_sync=False)
+
+    def test_blocked_retry_before_selection(self):
+        self.check_blocked_attempt(1, after_sync=True)
+
+    def test_blocked_terminal_at_sync(self):
+        self.check_blocked_attempt(2, after_sync=False)
+
+    def test_blocked_terminal_before_selection(self):
+        self.check_blocked_attempt(2, after_sync=True)
+
     def fail_leaf(self, attempts):
         with patch.object(autodev, "_execute", side_effect=RuntimeError("fixture")):
             for attempt in range(1, attempts + 1):
