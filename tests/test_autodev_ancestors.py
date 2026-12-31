@@ -20,7 +20,7 @@ class AncestorTests(unittest.TestCase):
         edges = [("a", []), ("b", []), ("join", ["a", "b"]), ("leaf", ["join"])]
         tasks = [
             dict(id=name, depends_on=deps, priority=i, blocked_reason=None,
-                 max_attempts=1, operation="checkpoint_training",
+                 max_attempts=2 if name == "leaf" else 1, operation="checkpoint_training",
                  config=dict(seed=i, episodes=1, budget=1, use_macros=True))
             for i, (name, deps) in enumerate(edges, 1)
         ]
@@ -113,6 +113,60 @@ class AncestorTests(unittest.TestCase):
 
     def test_blocked_completion_before_selection(self):
         self.check_blocked_restore(after_sync=True)
+
+    def fail_leaf(self, attempts):
+        with patch.object(autodev, "_execute", side_effect=RuntimeError("fixture")):
+            for attempt in range(1, attempts + 1):
+                report = autodev.run_plan(self.plan, self.state, self.work)
+                self.assertEqual(report["failed_task"], "leaf")
+                self.assertEqual(report["terminal"], attempt == 2)
+
+    def check_attempted_restore(self, attempts, *, after_sync):
+        self.fail_leaf(attempts)
+        sync = autodev._sync_plan
+
+        def restore():
+            self.restore_row("join", "queued")
+            return self.snapshot()
+
+        before = None if after_sync else restore()
+
+        def sync_then_restore(*args):
+            nonlocal before
+            sync(*args)
+            if after_sync:
+                before = restore()
+
+        with patch.object(autodev, "_sync_plan", side_effect=sync_then_restore), \
+                patch.object(autodev, "_execute", wraps=autodev._execute) as execute:
+            with self.assertRaisesRegex(ValueError, "Attempted task leaf has unmet prerequisite: join"):
+                self.execute()
+            execute.assert_not_called()
+        self.search.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+
+    def test_retry_at_sync(self):
+        self.check_attempted_restore(1, after_sync=False)
+
+    def test_retry_before_selection(self):
+        self.check_attempted_restore(1, after_sync=True)
+
+    def test_terminal_at_sync(self):
+        self.check_attempted_restore(2, after_sync=False)
+
+    def test_terminal_before_selection(self):
+        self.check_attempted_restore(2, after_sync=True)
+
+    def test_retry_with_completed_parent(self):
+        self.fail_leaf(1)
+        self.assertEqual(["leaf"], self.execute())
+        self.assertEqual([], self.execute())
+        self.search.assert_called_once()
+
+    def test_terminal_with_completed_parent(self):
+        self.fail_leaf(2)
+        self.assertEqual([], self.execute())
+        self.search.assert_not_called()
 
     def test_coherent_join_recovery(self):
         self.restore_row("join", "queued")
