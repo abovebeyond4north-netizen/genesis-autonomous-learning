@@ -1,0 +1,137 @@
+{
+  "report": {
+    "acquisition": [
+      {
+        "baseline": {
+          "budget": 16,
+          "candidate_evaluations": 207,
+          "utility": 393,
+          "validation_passes": 6
+        },
+        "challenger": {
+          "budget": 32,
+          "candidate_evaluations": 303,
+          "utility": 297,
+          "validation_passes": 6
+        },
+        "seed": 41,
+        "utility_delta": -96
+      },
+      {
+        "baseline": {
+          "budget": 16,
+          "candidate_evaluations": 228,
+          "utility": 172,
+          "validation_passes": 4
+        },
+        "challenger": {
+          "budget": 32,
+          "candidate_evaluations": 340,
+          "utility": 260,
+          "validation_passes": 6
+        },
+        "seed": 42,
+        "utility_delta": 88
+      }
+    ],
+    "acquisition_ceiling": 1536,
+    "acquisition_seeds": [
+      41,
+      42
+    ],
+    "baseline_evaluation_cost": 892,
+    "baseline_utility": 1008,
+    "baseline_validation_passes": 19,
+    "decision": {
+      "acquisition_ceiling": 1536,
+      "acquisition_cost": 1078,
+      "forecast_incremental_utility": -384,
+      "forecast_net_utility": -1462,
+      "future_runs": 4,
+      "reason": "nonpositive_observed_delta",
+      "use_challenger": false,
+      "worst_observed_delta": -96
+    },
+    "episodes": 12,
+    "evaluation": [
+      {
+        "baseline": {
+          "budget": 16,
+          "candidate_evaluations": 219,
+          "utility": 281,
+          "validation_passes": 5
+        },
+        "seed": 51,
+        "selected": {
+          "budget": 16,
+          "candidate_evaluations": 219,
+          "utility": 281,
+          "validation_passes": 5
+        }
+      },
+      {
+        "baseline": {
+          "budget": 16,
+          "candidate_evaluations": 221,
+          "utility": 279,
+          "validation_passes": 5
+        },
+        "seed": 52,
+        "selected": {
+          "budget": 16,
+          "candidate_evaluations": 221,
+          "utility": 279,
+          "validation_passes": 5
+        }
+      },
+      {
+        "baseline": {
+          "budget": 16,
+          "candidate_evaluations": 226,
+          "utility": 174,
+          "validation_passes": 4
+        },
+        "seed": 53,
+        "selected": {
+          "budget": 16,
+          "candidate_evaluations": 226,
+          "utility": 174,
+          "validation_passes": 4
+        }
+      },
+      {
+        "baseline": {
+          "budget": 16,
+          "candidate_evaluations": 226,
+          "utility": 274,
+          "validation_passes": 5
+        },
+        "seed": 54,
+        "selected": {
+          "budget": 16,
+          "candidate_evaluations": 226,
+          "utility": 274,
+          "validation_passes": 5
+        }
+      }
+    ],
+    "evaluation_ceiling_per_arm": 480,
+    "evaluation_seeds": [
+      51,
+      52,
+      53,
+      54
+    ],
+    "net_incremental_utility": -1078,
+    "prior_protocol": "genesis-experience-pilot-v1",
+    "schema": "genesis-cost-aware-pilot-v1",
+    "scope": "Frozen development-only two-candidate study. The baseline is fixed from the previous study, not selected on fresh evaluation results. No fixed-task causal comparison or independent evaluation. Utility is an explicit experimental preference, not financial value.",
+    "selected_budget": 16,
+    "selected_evaluation_cost": 892,
+    "selected_utility_after_acquisition": -70,
+    "selected_utility_before_acquisition": 1008,
+    "selected_validation_passes": 19,
+    "value_per_pass": 100
+  },
+  "sha256": "ea0a4918d7e6e8b37dd971199564a4d821aaa16022029772adf165d7e8c9ac52"
+}
