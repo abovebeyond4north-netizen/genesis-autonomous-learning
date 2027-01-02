@@ -9,7 +9,7 @@ import sqlite3
 MAX_DOCUMENT = 65536
 MAX_SOURCES = 256
 MAX_LINKS = 32
-EVIDENCE_POLICY_VERSION = 2
+EVIDENCE_POLICY_VERSION = 3
 
 
 class SourcePinMismatch(ValueError):
@@ -58,13 +58,14 @@ class Discovery:
     def close(self):
         self.db.close()
 
-    def _previous(self, gap):
+    def _previous(self, gap, follow_links):
         cursor = self.db.execute("""SELECT receipt FROM discovery_runs WHERE catalog=?
             ORDER BY run DESC LIMIT 100""", (self.catalog_id,))
         counts = {}
         for (raw,) in cursor:
             receipt = json.loads(raw)
             if (receipt.get("policy_version") != EVIDENCE_POLICY_VERSION or
+                    receipt.get("follow_links") is not follow_links or
                     receipt.get("gap") != gap or receipt.get("status") != "corroborated"):
                 continue
             for item in receipt["reads"]:
@@ -99,7 +100,9 @@ class Discovery:
             raise ValueError("invalid gap")
         if type(budget) is not int or not 1 <= budget <= 64:
             raise ValueError("budget must be between 1 and 64")
-        historical = self._previous(gap)
+        if type(follow_links) is not bool:
+            raise ValueError("follow_links must be a boolean")
+        historical = self._previous(gap, follow_links)
         frontier = set(self.seeds)
         seen, reads, blocked, edges = set(), [], set(), set()
         pin_failed, unreadable = set(), set()
@@ -130,14 +133,16 @@ class Discovery:
                 votes.setdefault(encoded, {}).setdefault(revision, set()).add(origin)
                 document_sources.setdefault(revision, []).append(source)
                 row["value"] = value
-            if follow_links:
-                for link in links:
-                    if link not in self.entries:
-                        blocked.add((source, link))
-                        continue
-                    edges.add((source, link))
-                    if link not in seen:
-                        frontier.add(link)
+            for link in links:
+                if link not in self.entries:
+                    blocked.add((source, link))
+                    continue
+                edges.add((source, link))
+                if follow_links and link not in seen:
+                    frontier.add(link)
+        # Report skipped registered targets without reading beyond the seeds.
+        if not follow_links:
+            frontier.update(target for _, target in edges if target not in seen)
         # A bounded pass cannot resolve a claim while authorized reachable sources
         # remain unread, or when any attempted source failed its pin/read contract.
         coverage_complete = not frontier and not pin_failed and not unreadable
@@ -174,6 +179,7 @@ class Discovery:
 
         receipt = {"gap": gap, "status": status, "value": value, "reads": reads,
                    "policy_version": EVIDENCE_POLICY_VERSION,
+                   "follow_links": follow_links,
                    "visited_agreement": agreement,
                    "visited_evidence_values": [json.loads(v) for v in sorted(votes)],
                    "duplicate_content_groups": sorted(

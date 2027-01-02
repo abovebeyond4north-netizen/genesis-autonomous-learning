@@ -154,6 +154,39 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(complete["status"], "conflicting_evidence")
         self.assertEqual(complete["pin_failed_sources"], [])
 
+    def test_seed_agreement_cannot_hide_linked_conflict(self):
+        self.put("a", {"calibration": 42}, ["b"])
+        self.put("b", {"calibration": 43}, [])
+        self.put("y", {"calibration": 42}, [])
+        self.register({name: name for name in "aby"})
+        registry = self.root / "registry.json"
+        config = json.loads(registry.read_text())
+        config["seeds"] = ["a", "y"]
+        registry.write_text(json.dumps(config))
+        seed = self.run_discovery(3, follow_links=False)
+        self.assertEqual([r["source"] for r in seed["reads"]], ["a", "y"])
+        self.assertEqual((seed["status"], seed["value"]), ("provisional_evidence", None))
+        self.assertFalse(seed["coverage_complete"])
+        self.assertEqual(seed["frontier_remaining"], ["b"])
+        self.assertEqual(self.run_discovery(2)["status"], "conflicting_evidence")
+
+    def test_complete_seed_history_is_scoped(self):
+        registry = self.root / "registry.json"
+        config = json.loads(registry.read_text())
+        config["seeds"] = ["x-guide", "y-check"]
+        registry.write_text(json.dumps(config))
+        seed = self.run_discovery(2, follow_links=False)
+        self.assertEqual(seed["status"], "corroborated")
+        self.assertTrue(self.run_discovery(2, follow_links=False)["experience_prioritized"])
+        self.assertFalse(self.run_discovery(2)["experience_prioritized"])
+
+    def test_unscoped_history_is_ignored(self):
+        prior = self.run_discovery(4)
+        prior.pop("follow_links", None)
+        with sqlite3.connect(self.root / "experience.db") as db:
+            db.execute("UPDATE discovery_runs SET receipt=?", (json.dumps(prior),))
+        self.assertFalse(self.run_discovery(3)["experience_prioritized"])
+
     def test_old_policy_receipt_cannot_prioritize_sources(self):
         self.run_discovery(1)
         stale = {"gap": "calibration", "status": "corroborated",
@@ -167,7 +200,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(actual["experience_prioritized"])
         self.assertEqual([row["source"] for row in actual["reads"]],
                          ["a-index", "b-noise", "x-guide"])
-        self.assertEqual(actual["policy_version"], 2)
+        self.assertEqual(actual["policy_version"], 3)
 
     def test_complete_distinct_pinned_evidence_is_retained(self):
         actual = self.run_discovery()
