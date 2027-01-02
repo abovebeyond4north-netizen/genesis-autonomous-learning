@@ -34,6 +34,102 @@ def write_plan(path, tasks):
 
 
 class AutoDevelopmentControllerTests(unittest.TestCase):
+    def test_existing_checkpoint_directory_preserves_last_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state = root / "plan", root / "state.db"
+            write_plan(plan, [task("a", 1, attempts=2, episodes=1)])
+            with patch.object(autodev, "_execute", side_effect=ValueError("retry")):
+                first = autodev.run_plan(plan, state, root)
+            self.assertEqual(first["failed_task"], "a")
+            self.assertFalse(first["terminal"])
+            before = state.read_bytes()
+            conflict = root / "a.json"
+            conflict.mkdir()
+            (conflict / "keep").write_bytes(b"original")
+            for source in (plan, conflict / ".." / "plan"):
+                with patch.object(autodev, "_connect", wraps=autodev._connect) as connect:
+                    with self.assertRaisesRegex(ValueError, "checkpoint path"):
+                        autodev.run_plan(source, state, root)
+                    connect.assert_not_called()
+                self.assertEqual(state.read_bytes(), before)
+                self.assertEqual((conflict / "keep").read_bytes(), b"original")
+
+            saved = conflict.rename(root / "saved")
+            result = autodev.run_plan(plan, state, root)
+            self.assertEqual([item["id"] for item in result["completed"]], ["a"])
+            self.assertEqual(autodev.run_plan(plan, state, root)["completed"], [])
+            self.assertEqual((saved / "keep").read_bytes(), b"original")
+            db = sqlite3.connect(state)
+            try:
+                self.assertEqual(db.execute("SELECT attempts FROM tasks").fetchall(), [(2,)])
+            finally:
+                db.close()
+
+    def test_checkpoint_directory_conflicts(self):
+        for role in ("plan", "state", "traversal"):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                checkpoint_path = root / "a.json"
+                plan, state = root / "plan", root / "db"
+                if role == "plan":
+                    checkpoint_path.mkdir()
+                    plan = checkpoint_path / "plan"
+                elif role == "state":
+                    state = checkpoint_path / "nested" / "db"
+                else:
+                    state = checkpoint_path / ".." / "db"
+                write_plan(plan, [task("a", 1, episodes=1)])
+                before = plan.read_bytes()
+                with self.assertRaisesRegex(ValueError, "checkpoint path"):
+                    autodev.run_plan(plan, state, root)
+                self.assertFalse(state.resolve().exists())
+                self.assertEqual(plan.read_bytes(), before)
+                self.assertEqual(checkpoint_path.exists(), role == "plan")
+
+    def test_checkpoint_prefix_sibling_allowed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan"
+            write_plan(plan, [task("a", 1, episodes=1)])
+            result = autodev.run_plan(plan, root / "a.json.backup" / "db", root)
+            self.assertEqual([item["id"] for item in result["completed"]], ["a"])
+
+    def test_checkpoint_overlap_rejected_before_connect(self):
+        for role in ("plan", "state", "hardlink"):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                checkpoint_path = root / "a.json"
+                plan = checkpoint_path if role == "plan" else root / "plan.json"
+                state = checkpoint_path if role == "state" else root / "state.db"
+                write_plan(plan, [task("a", 1)])
+                if role == "hardlink":
+                    checkpoint_path.hardlink_to(plan)
+                before = plan.read_bytes()
+                with patch.object(autodev, "_connect") as connect:
+                    with self.assertRaisesRegex(ValueError, "checkpoint path"):
+                        autodev.run_plan(plan, state, root)
+                    connect.assert_not_called()
+                self.assertEqual(plan.read_bytes(), before)
+                self.assertFalse(state.exists())
+
+    def test_appended_checkpoint_conflict_preserves_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state = root / "plan.json", root / "later.json"
+            original = [task("first", 1, episodes=1)]
+            write_plan(plan, original)
+            with patch.object(autodev, "_execute", side_effect=ValueError("retry")):
+                self.assertFalse(autodev.run_plan(plan, state, root)["terminal"])
+            before = state.read_bytes()
+            write_plan(plan, original + [task("later", 2)])
+            with self.assertRaisesRegex(ValueError, "checkpoint path"):
+                autodev.run_plan(plan, state, root)
+            self.assertEqual(state.read_bytes(), before)
+            write_plan(plan, original)
+            result = autodev.run_plan(plan, state, root)
+            self.assertEqual([item["id"] for item in result["completed"]], ["first"])
+
     def test_selects_highest_ready_and_skips_blocked_or_unmet_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
