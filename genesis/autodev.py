@@ -399,6 +399,24 @@ def _select(connection: sqlite3.Connection) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def _check_checkpoint_paths(plan: Path, state: Path, workdir: Path, tasks: list[dict]) -> None:
+    """Keep controller inputs and SQLite separate from every planned checkpoint."""
+    # Compare names even before SQLite creates state; existing hard links
+    # also need a file identity check. Never open a ledger to test its role.
+    reserved = (plan.resolve(strict=True), state.resolve())
+    for task in tasks:
+        path = workdir / f"{task['id']}.json"
+        if path.resolve() in reserved:
+            raise ValueError("Plan or state overlaps a checkpoint path")
+        for other in reserved:
+            try:
+                same = path.samefile(other)
+            except FileNotFoundError:
+                continue
+            if same:
+                raise ValueError("Plan or state overlaps a checkpoint path")
+
+
 def _safe_workdir(path: Path) -> Path:
     path = Path(path)
     if path.is_symlink():
@@ -522,6 +540,7 @@ def run_plan(plan: Path, state: Path, workdir: Path, *, max_tasks: int = 1,
     tasks, plan_sha = _read_plan(Path(plan))
     expected = {task["id"]: (_canonical(task), _digest(task)) for task in tasks}
     workdir = _safe_workdir(Path(workdir))
+    _check_checkpoint_paths(Path(plan), Path(state), workdir, tasks)
     connection = _connect(Path(state))
     completed: list[dict] = []
     try:
