@@ -404,9 +404,15 @@ def _check_checkpoint_paths(plan: Path, state: Path, workdir: Path, tasks: list[
     # Compare names even before SQLite creates state; existing hard links
     # also need a file identity check. Never open a ledger to test its role.
     reserved = (plan.resolve(strict=True), state.resolve())
+    directories = {parent for target in reserved for parent in target.parents}
+    # mkdir(parents=True) can create a component before walking back out
+    # through "..", even when it is absent from the resolved destination.
+    if ".." in state.parts:
+        directories.update(parent.resolve() for parent in state.parents)
     for task in tasks:
         path = workdir / f"{task['id']}.json"
-        if path.resolve() in reserved:
+        resolved = path.resolve()
+        if resolved in reserved or resolved in directories:
             raise ValueError("Plan or state overlaps a checkpoint path")
         for other in reserved:
             try:

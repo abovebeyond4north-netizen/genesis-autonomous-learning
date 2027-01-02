@@ -34,6 +34,35 @@ def write_plan(path, tasks):
 
 
 class AutoDevelopmentControllerTests(unittest.TestCase):
+    def test_checkpoint_directory_conflicts(self):
+        for role in ("plan", "state", "traversal"):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                checkpoint_path = root / "a.json"
+                plan, state = root / "plan", root / "db"
+                if role == "plan":
+                    checkpoint_path.mkdir()
+                    plan = checkpoint_path / "plan"
+                elif role == "state":
+                    state = checkpoint_path / "nested" / "db"
+                else:
+                    state = checkpoint_path / ".." / "db"
+                write_plan(plan, [task("a", 1, episodes=1)])
+                before = plan.read_bytes()
+                with self.assertRaisesRegex(ValueError, "checkpoint path"):
+                    autodev.run_plan(plan, state, root)
+                self.assertFalse(state.resolve().exists())
+                self.assertEqual(plan.read_bytes(), before)
+                self.assertEqual(checkpoint_path.exists(), role == "plan")
+
+    def test_checkpoint_prefix_sibling_allowed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan"
+            write_plan(plan, [task("a", 1, episodes=1)])
+            result = autodev.run_plan(plan, root / "a.json.backup" / "db", root)
+            self.assertEqual([item["id"] for item in result["completed"]], ["a"])
+
     def test_checkpoint_overlap_rejected_before_connect(self):
         for role in ("plan", "state", "hardlink"):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:
