@@ -34,6 +34,38 @@ def write_plan(path, tasks):
 
 
 class AutoDevelopmentControllerTests(unittest.TestCase):
+    def test_existing_checkpoint_directory_preserves_last_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan, state = root / "plan", root / "state.db"
+            write_plan(plan, [task("a", 1, attempts=2, episodes=1)])
+            with patch.object(autodev, "_execute", side_effect=ValueError("retry")):
+                first = autodev.run_plan(plan, state, root)
+            self.assertEqual(first["failed_task"], "a")
+            self.assertFalse(first["terminal"])
+            before = state.read_bytes()
+            conflict = root / "a.json"
+            conflict.mkdir()
+            (conflict / "keep").write_bytes(b"original")
+            for source in (plan, conflict / ".." / "plan"):
+                with patch.object(autodev, "_connect", wraps=autodev._connect) as connect:
+                    with self.assertRaisesRegex(ValueError, "checkpoint path"):
+                        autodev.run_plan(source, state, root)
+                    connect.assert_not_called()
+                self.assertEqual(state.read_bytes(), before)
+                self.assertEqual((conflict / "keep").read_bytes(), b"original")
+
+            saved = conflict.rename(root / "saved")
+            result = autodev.run_plan(plan, state, root)
+            self.assertEqual([item["id"] for item in result["completed"]], ["a"])
+            self.assertEqual(autodev.run_plan(plan, state, root)["completed"], [])
+            self.assertEqual((saved / "keep").read_bytes(), b"original")
+            db = sqlite3.connect(state)
+            try:
+                self.assertEqual(db.execute("SELECT attempts FROM tasks").fetchall(), [(2,)])
+            finally:
+                db.close()
+
     def test_checkpoint_directory_conflicts(self):
         for role in ("plan", "state", "traversal"):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as directory:

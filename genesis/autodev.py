@@ -414,6 +414,9 @@ def _check_checkpoint_paths(plan: Path, state: Path, workdir: Path, tasks: list[
         resolved = path.resolve()
         if resolved in reserved or resolved in directories:
             raise ValueError("Plan or state overlaps a checkpoint path")
+        # A previous layout may have left a directory after the ledger moved.
+        if path.is_dir():
+            raise ValueError(f"Expected a file at checkpoint path: {path}")
         for other in reserved:
             try:
                 same = path.samefile(other)
